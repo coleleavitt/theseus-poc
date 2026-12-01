@@ -3,21 +3,70 @@
 use std::io;
 
 use serde::Serialize;
+use serde_json::Value;
 use serde_json::ser::{CompactFormatter, Formatter, Serializer};
 
-/// Compact JSON, with integral floats written without a fraction (`1.0`
-/// becomes `1`), as JavaScript numbers print.
+/// Compact JSON as `JSON.stringify` writes it: integral floats without a
+/// fraction (`1.0` becomes `1`), and object keys in JavaScript property
+/// order (integer-like keys first in ascending numeric order, then the other
+/// keys in insertion order).
 pub fn to_string<T: Serialize + ?Sized>(value: &T) -> String {
-    write_with(value, JsFormatter)
+    let value = serde_json::to_value(value).expect("serializing a value to memory cannot fail");
+    let mut out = Vec::new();
+    write_value(&mut out, &value).expect("writing to memory cannot fail");
+    String::from_utf8(out).expect("serde_json writes UTF-8")
 }
 
-pub(crate) fn write_with<T: Serialize + ?Sized, F: Formatter>(value: &T, formatter: F) -> String {
-    let mut out = Vec::new();
-    let mut serializer = Serializer::with_formatter(&mut out, formatter);
-    value
-        .serialize(&mut serializer)
-        .expect("serializing a value to memory cannot fail");
-    String::from_utf8(out).expect("serde_json writes UTF-8")
+/// A key JavaScript treats as an array index: the canonical decimal form of
+/// an integer in 0..2^32-1.
+fn array_index(key: &str) -> Option<u32> {
+    if key.is_empty() || (key.len() > 1 && key.starts_with('0')) || !key.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    key.parse::<u32>().ok().filter(|&n| n != u32::MAX)
+}
+
+fn write_value(out: &mut Vec<u8>, value: &Value) -> io::Result<()> {
+    match value {
+        Value::Array(items) => {
+            out.push(b'[');
+            for (i, item) in items.iter().enumerate() {
+                if i > 0 {
+                    out.push(b',');
+                }
+                write_value(out, item)?;
+            }
+            out.push(b']');
+        }
+        Value::Object(map) => {
+            let mut indexed: Vec<(u32, &String, &Value)> = Vec::new();
+            let mut named: Vec<(&String, &Value)> = Vec::new();
+            for (k, v) in map {
+                match array_index(k) {
+                    Some(n) => indexed.push((n, k, v)),
+                    None => named.push((k, v)),
+                }
+            }
+            indexed.sort_by_key(|&(n, _, _)| n);
+            out.push(b'{');
+            let entries = indexed.into_iter().map(|(_, k, v)| (k, v)).chain(named);
+            for (i, (k, v)) in entries.enumerate() {
+                if i > 0 {
+                    out.push(b',');
+                }
+                let mut ser = Serializer::with_formatter(&mut *out, JsFormatter);
+                k.serialize(&mut ser).map_err(io::Error::other)?;
+                out.push(b':');
+                write_value(out, v)?;
+            }
+            out.push(b'}');
+        }
+        scalar => {
+            let mut ser = Serializer::with_formatter(&mut *out, JsFormatter);
+            scalar.serialize(&mut ser).map_err(io::Error::other)?;
+        }
+    }
+    Ok(())
 }
 
 /// The compact formatter, except for integral floats.

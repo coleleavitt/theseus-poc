@@ -13,5 +13,7 @@ every merged fix is recorded under "Fixes so far".
 - Only `port/` is yours to change. The harness owns `port/tests/fixtures/`.
 
 ## Rules learned from review
+- Add a unit test to port/tests/pipeline.rs that pins the exact legacy bytes for the case you fixed; the fixture replay alone is not enough.
 
 ## Fixes so far
+- `41cb418c28` (build_prompt / tools): serde_json without preserve_order stores objects in a BTreeMap, so the port wrote every object's keys sorted alphabetically (e.g. tool input_schema "properties" before "type"), while JSON.stringify keeps insertion order, with integer-like keys first in ascending numeric order.

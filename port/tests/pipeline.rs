@@ -68,6 +68,43 @@ fn tools_keep_name_and_description() {
     assert!(tools.starts_with(r#"[{"name":"t","description":"d","#));
 }
 
+// Legacy bytes (JSON.stringify): keys keep insertion order, except that
+// integer-like keys come first in ascending numeric order.
+#[test]
+fn tool_schema_keeps_javascript_key_order() {
+    let steps = pre(
+        br#"{"model":"claude-x","max_tokens":10,"messages":[{"role":"user","content":"hi"}],"tools":[{"name":"get_weather","description":"Get weather","input_schema":{"type":"object","properties":{"2":{"type":"string"},"10":{"type":"string"},"zeta":{"type":"string"},"alpha":{"type":"number"}},"required":["zeta"]}}]}"#,
+    );
+    assert_eq!(
+        piece(&steps, "build_prompt", "tools"),
+        r#"[{"name":"get_weather","description":"Get weather","input_schema":{"type":"object","properties":{"2":{"type":"string"},"10":{"type":"string"},"zeta":{"type":"string"},"alpha":{"type":"number"}},"required":["zeta"]}}]"#
+    );
+}
+
+#[test]
+fn integer_like_keys_go_first_in_numeric_order() {
+    let steps = pre(
+        br#"{"model":"m","max_tokens":5,"messages":[{"role":"user","content":[{"type":"tool_use","id":"t1","name":"t","input":{"zz":1,"10":2,"aa":3,"2":4,"01":5}}]}]}"#,
+    );
+    assert_eq!(
+        piece(&steps, "build_prompt", "messages"),
+        r#"[{"role":"user","content":[{"type":"tool_use","id":"t1","name":"t","input":{"2":4,"10":2,"zz":1,"aa":3,"01":5}}]}]"#
+    );
+}
+
+#[test]
+fn output_blocks_keep_javascript_key_order() {
+    let steps = post(
+        br#"{"id":"msg_1","model":"m","content":[{"type":"tool_use","id":"t","name":"t","input":{"zeta":"x","3":1,"alpha":2}},{"type":"other","z":1,"a":2}],"usage":{"input_tokens":1,"output_tokens":2}}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        piece(&steps, "process_output", "content[tool_use]"),
+        r#"{"type":"tool_use","id":"t","name":"t","input":{"3":1,"zeta":"x","alpha":2}}"#
+    );
+    assert_eq!(piece(&steps, "process_output", "content[other]"), r#"{"type":"other","z":1,"a":2}"#);
+}
+
 #[test]
 fn tool_use_output_keeps_id_and_name() {
     let steps = post(

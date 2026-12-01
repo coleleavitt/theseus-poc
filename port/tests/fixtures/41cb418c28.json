@@ -1,0 +1,52 @@
+{
+  "key": "41cb418c28",
+  "fingerprint": {
+    "key": "41cb418c28",
+    "step": "build_prompt",
+    "piece": "tools",
+    "piece_index": 2,
+    "pieces": 3,
+    "relation": "same_len",
+    "legacy_len": 249,
+    "port_len": 249,
+    "first_diff_byte": 90,
+    "text": null
+  },
+  "root_cause": "serde_json without preserve_order stores objects in a BTreeMap, so the port wrote every object's keys sorted alphabetically (e.g. tool input_schema \"properties\" before \"type\"), while JSON.stringify keeps insertion order, with integer-like keys first in ascending numeric order.",
+  "request": {
+    "model": "claude-x",
+    "max_tokens": 10,
+    "messages": [
+      {
+        "role": "user",
+        "content": "hi"
+      }
+    ],
+    "tools": [
+      {
+        "name": "get_weather",
+        "description": "Get weather",
+        "input_schema": {
+          "type": "object",
+          "properties": {
+            "2": {
+              "type": "string"
+            },
+            "10": {
+              "type": "string"
+            },
+            "zeta": {
+              "type": "string"
+            },
+            "alpha": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "zeta"
+          ]
+        }
+      }
+    ]
+  }
+}

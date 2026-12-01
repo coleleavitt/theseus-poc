@@ -7,4 +7,5 @@ description = "Rust port of the legacy gateway pipeline (legacy/pipeline.ts is t
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+# preserve_order: objects keep the key order of the request, as JavaScript does.
+serde_json = { version = "1", features = ["preserve_order"] }
