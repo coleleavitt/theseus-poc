@@ -101,11 +101,17 @@ export class LocalChannel implements Channel {
 const MARK = "<!-- thesus -->";
 const MAX_COMMENT = 60_000;
 
+const TRANSIENT = /timeout|timed out|dial tcp|connection reset|EOF|HTTP 5\d\d|502|503|504|rate limit/i;
+
+/** A gh command; network failures are retried, since a run outlives many of them. */
 async function gh(args: string[], input?: string): Promise<string> {
-  const proc = Bun.spawn(["gh", ...args], { stdin: input === undefined ? "ignore" : new TextEncoder().encode(input), stdout: "pipe", stderr: "pipe" });
-  const [out, err, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
-  if (code !== 0) throw new Error(`gh ${args.slice(0, 3).join(" ")}: ${err.trim()}`);
-  return out.trim();
+  for (let attempt = 1; ; attempt++) {
+    const proc = Bun.spawn(["gh", ...args], { stdin: input === undefined ? "ignore" : new TextEncoder().encode(input), stdout: "pipe", stderr: "pipe" });
+    const [out, err, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
+    if (code === 0) return out.trim();
+    if (attempt >= 5 || !TRANSIENT.test(err)) throw new Error(`gh ${args.slice(0, 3).join(" ")}: ${err.trim()}`);
+    await Bun.sleep(3000 * attempt);
+  }
 }
 
 async function git(cwd: string, ...args: string[]): Promise<string> {

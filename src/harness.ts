@@ -132,6 +132,8 @@ class Harness {
     readonly channel: Channel,
   ) {
     this.slots = Array.from({ length: opts.workers }, () => false);
+    // Resuming a run: threads whose worker died with the last process go back to the queue.
+    for (const t of this.list("working", "review")) t.status = "open";
   }
 
   private event(text: string): void {
