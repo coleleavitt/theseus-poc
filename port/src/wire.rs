@@ -16,20 +16,9 @@ pub fn parse(text: &[u8]) -> serde_json::Result<Value> {
     de.disable_recursion_limit();
     let value = Value::deserialize(&mut de)?;
     de.end()?;
-    Ok(canonical(value))
-}
-
-/// Objects with their keys sorted, so that equal JSON always prints the same.
-fn canonical(value: Value) -> Value {
-    match value {
-        Value::Object(map) => {
-            let mut entries: Vec<(String, Value)> = map.into_iter().map(|(k, v)| (k, canonical(v))).collect();
-            entries.sort_by(|a, b| a.0.cmp(&b.0));
-            Value::Object(entries.into_iter().collect())
-        }
-        Value::Array(items) => Value::Array(items.into_iter().map(canonical).collect()),
-        other => other,
-    }
+    // Objects keep the key order of the text, as JSON.parse does; a repeated
+    // key keeps its first position and takes the last value.
+    Ok(value)
 }
 
 /// Compact JSON as `JSON.stringify` writes it (encoded, see

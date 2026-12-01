@@ -1,0 +1,36 @@
+[
+  {
+    "thread": "T03",
+    "root_cause": "wire::parse sorted every object's keys alphabetically, so any tool input_schema (or other object) whose keys were not already sorted was re-serialized in a different order than JSON.parse/JSON.stringify keep, giving same-length diffs in the tools piece.",
+    "request": {
+      "model": "claude-3-5-sonnet",
+      "max_tokens": 100,
+      "messages": [
+        {
+          "role": "user",
+          "content": "hi"
+        }
+      ],
+      "tools": [
+        {
+          "name": "get_weather",
+          "description": "Get weather",
+          "input_schema": {
+            "type": "object",
+            "properties": {
+              "zip": {
+                "type": "string"
+              },
+              "city": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "zip"
+            ]
+          }
+        }
+      ]
+    }
+  }
+]
