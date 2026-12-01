@@ -11,6 +11,25 @@ pub fn to_string<T: Serialize + ?Sized>(value: &T) -> String {
     write_with(value, JsFormatter)
 }
 
+/// `to_string`, then every UTF-16 code unit from 0x7F to 0xFFFF written as a
+/// lowercase `\uXXXX` escape (astral characters as a surrogate pair), as the
+/// legacy `asciiJson` does for tool inputs.
+pub fn to_ascii_string<T: Serialize + ?Sized>(value: &T) -> String {
+    let json = to_string(value);
+    let mut out = String::with_capacity(json.len());
+    for c in json.chars() {
+        if (c as u32) < 0x7f {
+            out.push(c);
+        } else {
+            let mut units = [0u16; 2];
+            for unit in c.encode_utf16(&mut units) {
+                out.push_str(&format!("\\u{:04x}", unit));
+            }
+        }
+    }
+    out
+}
+
 pub(crate) fn write_with<T: Serialize + ?Sized, F: Formatter>(value: &T, formatter: F) -> String {
     let mut out = Vec::new();
     let mut serializer = Serializer::with_formatter(&mut out, formatter);

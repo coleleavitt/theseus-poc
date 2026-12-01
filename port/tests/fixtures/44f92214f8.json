@@ -1,0 +1,58 @@
+{
+  "key": "44f92214f8",
+  "fingerprint": {
+    "key": "44f92214f8",
+    "step": "process_output",
+    "piece": "content[tool_use]",
+    "piece_index": 2,
+    "pieces": 2,
+    "relation": "port_shorter",
+    "legacy_len": 113,
+    "port_len": 109,
+    "first_diff_byte": 100,
+    "text": null
+  },
+  "root_cause": "Model replies with a tool_use block whose input contains any character at or above U+007F diverge because legacy asciiJson escapes each such UTF-16 code unit as a lowercase \\uXXXX, while the port wrote the input with plain JSON (raw UTF-8), so the port piece is shorter (e.g. 4 bytes per 2-byte char like ü).",
+  "request": {
+    "model": "m",
+    "max_tokens": 10,
+    "tools": [
+      {
+        "name": "t",
+        "input_schema": {
+          "type": "object"
+        }
+      }
+    ],
+    "messages": [
+      {
+        "role": "user",
+        "content": "hi"
+      }
+    ]
+  },
+  "reply": {
+    "id": "msg_1",
+    "model": "m",
+    "stop_reason": "tool_use",
+    "content": [
+      {
+        "type": "text",
+        "text": "ok"
+      },
+      {
+        "type": "tool_use",
+        "id": "toolu_01",
+        "name": "lookup",
+        "input": {
+          "city": "Zürich",
+          "q": "weather today ok"
+        }
+      }
+    ],
+    "usage": {
+      "input_tokens": 3,
+      "output_tokens": 4
+    }
+  }
+}

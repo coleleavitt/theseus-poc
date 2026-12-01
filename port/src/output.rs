@@ -38,7 +38,7 @@ fn block_piece(block: &Value) -> Piece {
             r#"{{"type":"tool_use","id":{},"name":{},"input":{}}}"#,
             wire::to_string(&block["id"]),
             wire::to_string(&block["name"]),
-            wire::to_string(&block["input"]),
+            wire::to_ascii_string(&block["input"]),
         ),
         _ => wire::to_string(block),
     };
