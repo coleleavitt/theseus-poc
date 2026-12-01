@@ -161,6 +161,15 @@ export class GitHubChannel implements Channel {
     return gh([kind, "comment", String(n), "--repo", this.repo, "--body-file", "-"], clip(`${MARK}\n**${who}:** ${text}`));
   }
 
+  /** The local log is the record; a GitHub mirror that fails is logged, not fatal. */
+  private async mirror(what: string, fn: () => Promise<unknown>): Promise<void> {
+    try {
+      await fn();
+    } catch (e) {
+      console.error(`  github: ${what} failed: ${String(e).slice(0, 300)}`);
+    }
+  }
+
   /**
    * The engineers' comments on an issue or PR that this channel has not
    * returned yet: comments by the reviewers, without the harness's mark.
@@ -180,16 +189,18 @@ export class GitHubChannel implements Channel {
 
   async open(thread: Thread, summary: string): Promise<void> {
     await this.local.open(thread, summary);
-    const url = await gh(
-      ["issue", "create", "--repo", this.repo, "--title", `[thesus] ${thread.id}: ${thread.title}`, "--body-file", "-"],
-      clip(`${MARK}\nThread **${thread.id}** (${thread.kind}), opened by the coordinator.\n\n${summary}\n\nComment here to steer the worker that owns this thread.`),
-    );
-    thread.issue = Number(url.split("/").pop());
+    await this.mirror(`opening the issue for ${thread.id}`, async () => {
+      const url = await gh(
+        ["issue", "create", "--repo", this.repo, "--title", `[thesus] ${thread.id}: ${thread.title}`, "--body-file", "-"],
+        clip(`${MARK}\nThread **${thread.id}** (${thread.kind}), opened by the coordinator.\n\n${summary}\n\nComment here to steer the worker that owns this thread.`),
+      );
+      thread.issue = Number(url.split("/").pop());
+    });
   }
 
   async post(thread: Thread, who: string, text: string): Promise<void> {
     await this.local.post(thread, who, text);
-    if (thread.issue) await this.comment("issue", thread.issue, who, text);
+    if (thread.issue) await this.mirror(`commenting on #${thread.issue}`, () => this.comment("issue", thread.issue!, who, text));
   }
 
   async inbox(thread: Thread): Promise<string[]> {
@@ -250,13 +261,15 @@ export class GitHubChannel implements Channel {
 
   async close(thread: Thread, note: string): Promise<void> {
     await this.local.close(thread, note);
-    if (thread.issue) await gh(["issue", "close", String(thread.issue), "--repo", this.repo, "--comment", `${MARK}\n${note}`]);
+    if (thread.issue) await this.mirror(`closing #${thread.issue}`, () => gh(["issue", "close", String(thread.issue), "--repo", this.repo, "--comment", `${MARK}\n${note}`]));
   }
 
   async reopen(thread: Thread, note: string): Promise<void> {
     await this.local.reopen(thread, note);
     if (!thread.issue) return;
-    await gh(["issue", "reopen", String(thread.issue), "--repo", this.repo]).catch(() => "");
-    await this.comment("issue", thread.issue, "outer loop", note);
+    await this.mirror(`reopening #${thread.issue}`, async () => {
+      await gh(["issue", "reopen", String(thread.issue), "--repo", this.repo]).catch(() => "");
+      await this.comment("issue", thread.issue!, "outer loop", note);
+    });
   }
 }

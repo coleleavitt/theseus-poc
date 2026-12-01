@@ -65,7 +65,10 @@ const REPRO_PROPS = {
     items: { type: "string" },
     description: "The model's SSE stream as explicit network chunks (overrides reply), to test how chunk boundaries are handled.",
   },
-  config: { type: "object", description: "A deployment config to use instead of config/sandbox.json." },
+  config: {
+    description:
+      "A deployment config to use instead of config/sandbox.json: an object, or a string sent byte for byte (to control how numbers are written, such as 200000.0).",
+  },
 };
 
 const TOOLS = [
@@ -236,7 +239,7 @@ async function taskPrompt(thread: Thread, clusters: Cluster[], ws: Workspace, ba
   return parts.join("\n\n");
 }
 
-const DENIED = ["var", "node_modules", ".git", "port/target", "src", "scenario", "runs", "config/production.json", "tests"];
+const DENIED = ["var", "node_modules", ".git", "port/target", "src", "scenario", "runs", "config/production.json", "tests", "README.md", "parity"];
 
 function denied(rel: string): boolean {
   return DENIED.some((d) => rel === d || rel.startsWith(d + "/"));
@@ -487,7 +490,11 @@ export class Worker {
       const name = i === 0 ? "repro" : `more_repros[${i - 1}]`;
       const before = await this.check(r, this.baseline.binary, `before-${i}`);
       if (i === 0 || this.thread.kind === "sweep") {
-        if (!before.fingerprint) {
+        if (!before.fingerprint && typeof r.request !== "string" && JSON.stringify(r.request).includes("\ufffd")) {
+          problems.push(
+            `${name} is an object holding U+FFFD: a lone surrogate escape in a tool call's object arrives as U+FFFD, so the baseline has nothing to show. Pass the request as a JSON string that holds the raw request text with the escape written in it.`,
+          );
+        } else if (!before.fingerprint) {
           problems.push(
             `${name} matches on the baseline build: it does not show the problem (an object repro is written with JSON.stringify after your tool call was parsed; to send exact bytes, such as a lone surrogate escape, give the request as a string)`,
           );

@@ -196,11 +196,11 @@ class Harness {
 
   // ---- the outer loop ------------------------------------------------------
 
-  /** Builds without the fixes being verified: each merged thread's baseline, each open thread's first build. */
+  /** Builds without the fixes being verified: each merged thread's baseline, and the first build of each thread without a fix. */
   private controls(primary: Build): Build[] {
     const ids = new Set<string>();
     for (const t of this.list("merged")) if (t.fixes.at(-1)) ids.add(t.fixes.at(-1)!.baseline);
-    for (const t of this.list("open", "stuck")) if (t.first_build) ids.add(t.first_build);
+    for (const t of this.list("open", "stuck", "working", "review")) if (t.first_build) ids.add(t.first_build);
     ids.delete(primary.id);
     return [...ids].filter((id) => existsSync(buildBinary(id))).map((id) => ({ ok: true, id, binary: buildBinary(id), output: "" }));
   }
@@ -208,9 +208,10 @@ class Harness {
   /** The A/B check: the thread's keys must be gone on the build with the fix while traffic still triggers them on the build without it. */
   private async verify(t: Thread, records: ShadowRecord[], pass: number): Promise<void> {
     const fix = t.fixes.at(-1)!;
-    const valid = records.filter((r) => r.outcome !== "error");
-    const onFix = valid.filter((r) => r.fingerprint && t.keys.includes(r.fingerprint.key));
-    const onControl = valid.filter((r) => t.keys.includes(r.controls[fix.baseline] ?? ""));
+    // A request that failed upstream still compared every step before the
+    // model call, on both builds: its control key counts as evidence.
+    const onFix = records.filter((r) => r.fingerprint && t.keys.includes(r.fingerprint.key));
+    const onControl = records.filter((r) => t.keys.includes(r.controls[fix.baseline] ?? ""));
     if (onFix.length > 0) {
       const strata = [...new Set(onFix.flatMap((r) => Object.entries(r.features).filter(([, v]) => v === true).map(([k]) => k)))];
       const note = `outer loop, pass ${pass}: after fix ${fix.commit} the fingerprint is still on production traffic: ${onFix.length} requests on build ${onFix[0]!.build} (on the build without the fix: ${onControl.length}). Their features: ${strata.join(", ") || "none"}. The fix matched in the sandbox, so production differs from it somehow.`;
@@ -244,14 +245,15 @@ class Harness {
     for (const t of this.list("open", "stuck", "working")) {
       if (t.kind !== "fingerprint" || !t.first_build || t.first_build === primary.id) continue;
       if (found.some((c) => t.keys.includes(c.key))) continue;
-      const onControl = records.filter((r) => r.outcome !== "error" && t.keys.includes(r.controls[t.first_build!] ?? ""));
+      const onControl = records.filter((r) => t.keys.includes(r.controls[t.first_build!] ?? ""));
       if (onControl.length < this.opts.minEvidence) continue;
       const fixes = this.list("merged", "closed").flatMap((o) => o.fixes.map((f) => `${f.commit} (${o.id})`));
       if (t.status === "working") {
         const worker = this.workers.get(t.id);
         if (worker && !worker.notices.length) {
+          const merged = this.list("merged", "closed").flatMap((o) => o.fixes.map((f) => `- ${o.id} (${f.commit}): ${f.root_cause}\n\`\`\`diff\n${f.diff.slice(0, 3000)}\n\`\`\``));
           worker.notices.push(
-            `on pass ${this.currentPass} this thread's keys are gone from production traffic on build ${primary.id}, while build ${t.first_build} still shows them on ${onControl.length} requests: a fix merged since (${fixes.join(", ")}) seems to cover this bug. Your worktree does not have it yet. Unless you know your change is still needed, call give_up and say the thread is covered.`,
+            `on pass ${this.currentPass} this thread's keys are gone from production traffic on build ${primary.id}, while build ${t.first_build} still shows them on ${onControl.length} requests: a fix merged since seems to cover this bug. Your worktree does not have it yet. The merged fixes:\n${merged.join("\n")}\nUnless one of them leaves your change still needed, call give_up with covered_by set to the thread whose fix covers this one.`,
           );
           await this.channel.post(t, "coordinator", `told the worker that merged fixes seem to cover this thread (gone on ${primary.id}, ${onControl.length} requests on ${t.first_build}).`);
         }

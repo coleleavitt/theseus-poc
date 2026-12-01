@@ -35,10 +35,9 @@ export function loadLegacy(checkout = ROOT): Promise<Legacy> {
   return legacyModules.get(key)!;
 }
 
-const configs = new Map<string, Config>();
+/** Read on every call: a worker rewrites its check config between calls. */
 export function loadConfig(path: string): Config {
-  if (!configs.has(path)) configs.set(path, JSON.parse(readFileSync(path, "utf8")));
-  return configs.get(path)!;
+  return JSON.parse(readFileSync(path, "utf8"));
 }
 
 export function legacyPre(legacy: Legacy, raw: Uint8Array, configPath: string): RunResult {
