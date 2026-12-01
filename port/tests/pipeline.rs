@@ -430,6 +430,30 @@ fn tool_use_input_is_ascii_escaped() {
     );
 }
 
+// Exact bytes: assert_same parses both sides, so it cannot see escaping.
+#[test]
+fn tool_use_input_ascii_escape_exact_bytes() {
+    let steps = reply(&[
+        (
+            "message_start",
+            r#"{"type":"message_start","message":{"id":"msg_1","model":"m","content":[],"usage":{"input_tokens":1,"output_tokens":2}}}"#,
+        ),
+        (
+            "content_block_start",
+            r#"{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"t","name":"né","input":{}}}"#,
+        ),
+        (
+            "content_block_delta",
+            "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"ké\\\":\\\"Montréal\\\",\\\"x\\\":\\\"\u{7f}😀中\\\\n\\\"}\"}}",
+        ),
+        ("content_block_stop", r#"{"type":"content_block_stop","index":0}"#),
+    ]);
+    assert_eq!(
+        piece(&steps, "process_output", "content[tool_use]"),
+        "{\"type\":\"tool_use\",\"id\":\"t\",\"name\":\"n\u{e9}\",\"input\":{\"k\\u00e9\":\"Montr\\u00e9al\",\"x\":\"\\u007f\\ud83d\\ude00\\u4e2d\\n\"}}"
+    );
+}
+
 #[test]
 fn tools_keep_the_request_key_order() {
     let steps = pre(
