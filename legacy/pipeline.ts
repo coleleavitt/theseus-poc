@@ -448,6 +448,7 @@ export function post(chunks: Uint8Array[], opts: { stream: boolean }): Step[] {
       model: res.model,
       stop_reason: res.stop_reason,
       stop_sequence: res.stop_sequence ?? null,
+      stop_details: res.stop_details ?? null,
     };
     output = [{ label: "envelope", text: JSON.stringify(envelope) }, ...(res.content ?? []).map(outputBlock)];
   }
