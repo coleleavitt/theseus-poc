@@ -12,6 +12,77 @@ pass, and real traffic still disagrees, how do you find and fix each
 disagreement **without reading customer data**, while the old system keeps
 changing, and then move traffic over safely?
 
+## The flow
+
+One shadow pass and what happens to a divergence:
+
+```mermaid
+flowchart TB
+    customer(["Customer request"])
+    subgraph shadow["Shadow pass, production config"]
+        direction TB
+        legacy["Legacy gateway<br/>legacy/pipeline.ts"]
+        port["Rust port<br/>port/"]
+        model[["Claude, called once<br/>on the serving side's prompt"]]
+        compare{"Compare each step<br/>piece by piece"}
+        legacy -- "upstream body" --> model
+        model -- "SSE stream, in the<br/>network's chunks" --> legacy
+        model -- "same chunks" --> port
+        legacy --> compare
+        port --> compare
+    end
+    customer --> legacy
+    customer --> port
+    compare -- "match" --> matched(["Match"])
+    compare -- "first divergence" --> fp["Fingerprint<br/>step, piece, lengths,<br/>first differing byte<br/>text: null"]
+    fp --> coord["Coordinator agent<br/>links new keys to known bugs"]
+    coord --> thread["Thread per bug<br/>GitHub issue"]
+    thread --> worker["Claude worker<br/>own git worktree"]
+    worker <-- "repro, fix" --> check["local_check<br/>fake model, sandbox config"]
+    worker --> gate["Harness checks<br/>repro differs on baseline, matches on branch<br/>fixtures, cargo test, lints"]
+    gate --> engineer["Engineer<br/>reviews the PR"]
+    engineer -- "comment: rejected" --> worker
+    engineer -. "messages on the issue" .-> worker
+    engineer -- "/approve" --> merged["Merged to main,<br/>deployed to the shadow"]
+    merged -. "next pass" .-> port
+    merged --> verify{"Main vs main before the fix,<br/>on the same traffic"}
+    verify -- "gone on main,<br/>still on control" --> closed(["Thread closed"])
+    verify -- "still on main:<br/>reopen with evidence" --> thread
+```
+
+Around that loop: the legacy service keeps changing, review comments become
+rules, and traffic moves over once parity holds.
+
+```mermaid
+flowchart TB
+    subgraph drift["The legacy service keeps changing"]
+        direction TB
+        release["Legacy release"] --> driftcheck{"drift-check: port change<br/>or Port-Exemption trailer"}
+        driftcheck -- "passes" --> driftreview["Drift review agent<br/>reads the diff"]
+    end
+    subgraph memory["Memory loop"]
+        direction TB
+        comments["Review comments and<br/>messages on threads"] --> notes["Notes in AGENTS.md"]
+        notes --> curator["Rules curator agent"]
+        curator -- "PR, approved" --> rules["Rules in AGENTS.md,<br/>parity/lints.json"]
+    end
+    loop["Threads and workers<br/>(the loop above)"]
+    driftreview -- "drift thread" --> loop
+    rules -- "sweep thread per new rule" --> loop
+    rules -. "every agent reads them" .-> loop
+    loop -. "reviews" .-> comments
+    subgraph cutover["Cutover: legacy shadows the port"]
+        direction LR
+        p10["Port serves 10%"] --> p50["50%"] --> p100["100%"] --> retired(["Legacy retired"])
+        rollback["Rollback to 0%"]
+        p10 -- "divergence" --> rollback
+        p50 -- "divergence" --> rollback
+        p100 -- "divergence" --> rollback
+    end
+    loop -- "parity holds,<br/>no open threads" --> p10
+    rollback -- "back to the loop" --> loop
+```
+
 ## The pieces
 
 | article | here |
@@ -178,6 +249,57 @@ rollback) and the GitHub run:
 - Thread closes left PRs and curation issues open; rewording a rule opened its
   sweep again; sweeps opened for rules about tests, where there is no port code
   to sweep.
+
+## Speed
+
+The video's other result, about 70% less CPU per request, is a Python result.
+Here the legacy service is TypeScript on Bun, which compiles hot code to
+machine code and has native JSON, so this compares Rust with JIT-compiled
+JavaScript, not with an interpreter. A Python baseline would need a Python
+port of the legacy service, which this PoC rules out.
+
+Both implementations run as long-lived processes over the same corpus: 2,000
+requests from the harness traffic and, for the 1,620 that reach the model, one
+of three streams captured from the real API, in their network chunks
+(`bench/streams/`). Each runs one untimed warm-up round, then 10 timed rounds.
+CPU per request is the difference between the `/usr/bin/time` totals for 10
+rounds and for 0, divided by 20,000, so startup is left out and Bun's JIT and
+garbage-collector threads are counted. Both are pinned to the same 5.4 GHz core
+of an Intel Core Ultra 9 275HX; five runs each, medians.
+
+| | legacy (Bun 1.4.2) | port as merged | port, ASCII fast path |
+|---|---|---|---|
+| CPU per request | 0.094 ms | 0.239 ms (2.6× more) | 0.080 ms (15% less) |
+| peak memory (whole run) | 395 MB | 71 MB | 71 MB |
+| steps before the model, p50 / p99 | 6.0 µs / 4.6 ms | 11.6 µs / 13.5 ms | 9.5 µs / 2.1 ms |
+| output steps, p50 / p99 | 14.5 µs / 62 µs | 33.6 µs / 103 µs | 33.9 µs / 106 µs |
+| chat request, mean | 30.5 µs | 60.2 µs | 56.9 µs |
+| oversized document, mean | 5.2 ms | 14.3 ms | 2.3 ms |
+
+What it shows:
+
+- The port as the workers left it used 2.6× the legacy's CPU. Nothing in the
+  loop measures speed; parity was the only goal.
+- A profile (callgrind) put 36% of the port's instructions in one Unicode
+  table lookup per character in the token estimate. An ASCII fast path, nine
+  lines in `port/src/tokenize.rs`, removed it, and the fuzz still found 0
+  differences in 25,090 cases. With it the port uses 15% less CPU than the
+  legacy, and oversized prompts run 2.3× faster.
+- Ordinary chat requests are still about twice as slow. Three quarters of their
+  time is the output steps, mostly building and re-serializing `serde_json`
+  value trees (ordered maps, hashed keys, an allocation per string), where Bun's
+  native JSON is hard to beat. Closing that gap would take a different design,
+  such as passing event data through without building a tree.
+- The port uses about a fifth of the legacy's memory.
+- All of this is microseconds in front of a model call that takes hundreds of
+  milliseconds, so at this size it cannot change time to first reply.
+
+```sh
+bun run bench/corpus.ts 2000 7000        # var/bench/corpus.jsonl
+bun run bench/legacy.ts 10
+(cd port && cargo build --release --example bench)
+port/target/release/examples/bench var/bench/corpus.jsonl config/production.json 10
+```
 
 ## What is still missing
 
