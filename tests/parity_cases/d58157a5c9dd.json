@@ -1,0 +1,7 @@
+{
+  "request": "{\"text\":\"cache zero\",\"schema\":{}}",
+  "model_response": {
+    "answer": "Synthetic reply",
+    "cache_creation_input_tokens": 0
+  }
+}

@@ -44,12 +44,25 @@ fn prepare(raw_request: &str) -> Value {
     })
 }
 
+fn py_truthy(v: &Value) -> bool {
+    match v {
+        Value::Null => false,
+        Value::Bool(b) => *b,
+        Value::Number(n) => n.as_f64().map_or(true, |f| f != 0.0),
+        Value::String(s) => !s.is_empty(),
+        Value::Array(a) => !a.is_empty(),
+        Value::Object(o) => !o.is_empty(),
+    }
+}
+
 fn process_output(model_response: Value) -> Value {
-    json!([json!({
-        "answer": model_response["answer"],
-        "cache_creation_input_tokens": model_response["cache_creation_input_tokens"]
-    })
-    .to_string()])
+    let tokens = &model_response["cache_creation_input_tokens"];
+    let mut output = serde_json::Map::new();
+    output.insert("answer".into(), model_response["answer"].clone());
+    if py_truthy(tokens) {
+        output.insert("cache_creation_input_tokens".into(), tokens.clone());
+    }
+    json!([Value::Object(output).to_string()])
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
