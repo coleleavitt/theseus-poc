@@ -1,4 +1,3 @@
-use std::collections::BTreeMap;
 use std::error::Error;
 use std::io::{self, Read};
 
@@ -23,11 +22,10 @@ fn prepare(raw_request: &str) -> Value {
     if text.is_empty() {
         return json!({"parse": [parsed], "validate": ["empty text"]});
     }
-    let sorted_schema: BTreeMap<_, _> = schema.iter().collect();
     json!({
         "parse": [parsed],
         "validate": ["ok"],
-        "build_prompt": [json!(text).to_string(), json!(sorted_schema).to_string()]
+        "build_prompt": [json!(text).to_string(), json!(schema).to_string()]
     })
 }
 

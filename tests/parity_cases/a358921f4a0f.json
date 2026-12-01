@@ -1,0 +1,7 @@
+{
+  "request": "{\"text\":\"hello\",\"schema\":{\"zeta\":\"Last\",\"alpha\":\"First\"}}",
+  "model_response": {
+    "answer": "Synthetic reply",
+    "cache_creation_input_tokens": 1
+  }
+}
