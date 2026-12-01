@@ -8,3 +8,4 @@
 
 ## Learned Rules
 
+- Match Python ensure_ascii=True for the full serialized string, including U+007F and UTF-16 surrogate pairs. Cover both in the regression fixture.

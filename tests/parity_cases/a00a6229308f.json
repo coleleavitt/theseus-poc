@@ -1,5 +1,5 @@
 {
-  "request": "{\"text\":\"🙂 é\",\"schema\":{\"k\":\"ü\"}}",
+  "request": "{\"text\": \"\\ud83d\\ude42 \\u00e9\\u007f\", \"schema\": {\"k\": \"\\u00fc\"}}",
   "model_response": {
     "answer": "Synthetic reply",
     "cache_creation_input_tokens": 1
