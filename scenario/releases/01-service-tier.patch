@@ -1,0 +1,31 @@
+diff --git a/legacy/pipeline.ts b/legacy/pipeline.ts
+index 8e94ded..f735964 100644
+--- a/legacy/pipeline.ts
++++ b/legacy/pipeline.ts
+@@ -113,6 +113,8 @@ function validate(body: Json): string | null {
+       return "stop_sequences: expected a list of non-empty strings";
+   }
+   if (body.stream !== undefined && typeof body.stream !== "boolean") return "stream: expected a boolean";
++  if (body.service_tier !== undefined && body.service_tier !== "auto" && body.service_tier !== "standard_only")
++    return "service_tier: expected 'auto' or 'standard_only'";
+   if (body.tool_choice !== undefined) {
+     const c = body.tool_choice;
+     if (!isObject(c) || !TOOL_CHOICE_TYPES.includes(c.type)) return "tool_choice.type: expected 'auto', 'any', 'none' or 'tool'";
+@@ -144,6 +146,7 @@ function resolveSettings(body: Json, config: Config): Record<string, Json> {
+     settings.tool_choice =
+       body.tool_choice.type === "tool" ? { type: "tool", name: body.tool_choice.name } : { type: body.tool_choice.type };
+   }
++  if (body.service_tier !== undefined) settings.service_tier = body.service_tier;
+   if (body.stream !== undefined) settings.stream = body.stream;
+   return settings;
+ }
+@@ -301,7 +304,7 @@ export function pre(raw: Uint8Array, config: Config): Step[] {
+   if (prompt.system.length > 0) upstream.system = prompt.system;
+   if (prompt.tools.length > 0) upstream.tools = prompt.tools;
+   upstream.messages = prompt.messages;
+-  for (const key of ["temperature", "thinking", "stop_sequences", "tool_choice"]) {
++  for (const key of ["temperature", "thinking", "stop_sequences", "tool_choice", "service_tier"]) {
+     if (settings[key] !== undefined) upstream[key] = settings[key];
+   }
+   upstream.stream = true;
+

@@ -65,8 +65,10 @@ export function firstDivergence(legacy: Step[], port: Step[]): Divergence | null
     const pp = p?.step === step ? p.pieces : [];
     const count = Math.max(lp.length, pp.length);
     for (let i = 0; i < count; i++) {
-      const a = lp[i];
-      const b = pp[i];
+      // A hole in either list (an undefined piece; the port writes null) matches a hole.
+      const a = lp[i] ?? undefined;
+      const b = pp[i] ?? undefined;
+      if (!a && !b) continue;
       if (a && b && a.label === b.label && a.text === b.text) continue;
       const la = a ? encoder.encode(a.text) : new Uint8Array();
       const lb = b ? encoder.encode(b.text) : new Uint8Array();
@@ -98,14 +100,19 @@ export function firstDivergence(legacy: Step[], port: Step[]): Divergence | null
   return null;
 }
 
-/** The same bug leaves the same key across requests: step, piece kind and length relation. */
-export function fingerprintKey(step: string, label: string, relation: Relation): string {
-  return createHash("sha256").update(`${step}|${label}|${relation}`).digest("hex").slice(0, 10);
+/**
+ * The article's fingerprint: where the difference begins (step, piece, first
+ * differing byte) and the length difference. One bug tends to leave the same
+ * key on every request it hits; one bug can also leave several keys, when
+ * what it breaks sits at different offsets.
+ */
+export function fingerprintKey(step: string, label: string, firstDiffByte: number, lengthDelta: number): string {
+  return createHash("sha256").update(`${step}|${label}|${firstDiffByte}|${lengthDelta}`).digest("hex").slice(0, 10);
 }
 
 export function fingerprint(d: Divergence): Fingerprint {
   return {
-    key: fingerprintKey(d.step, d.label, d.relation),
+    key: fingerprintKey(d.step, d.label, d.firstDiffByte, d.portLen - d.legacyLen),
     step: d.step,
     piece: d.label,
     piece_index: d.pieceIndex,
@@ -116,4 +123,9 @@ export function fingerprint(d: Divergence): Fingerprint {
     first_diff_byte: d.firstDiffByte,
     text: null,
   };
+}
+
+/** Coarser than the key: step, piece and how the lengths relate. A repro "differs the same way" when its family matches. */
+export function family(f: Pick<Fingerprint, "step" | "piece" | "relation">): string {
+  return `${f.step} / ${f.piece} / ${f.relation}`;
 }

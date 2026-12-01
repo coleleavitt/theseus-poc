@@ -1,0 +1,20 @@
+[
+  {
+    "id": "service_tier",
+    "title": "Accept service_tier and pass it to the model",
+    "body": "Customers can now pick a service tier: \"auto\" or \"standard_only\". Other values are rejected; the value goes into the settings and the upstream request.",
+    "when": {
+      "pass": 3
+    },
+    "patch": "scenario/releases/01-service-tier.patch"
+  },
+  {
+    "id": "stop_details",
+    "title": "Return stop_details in the message envelope",
+    "body": "The model now reports stop_details; non-streaming customers get it in the message envelope (null when the model sends none).",
+    "when": {
+      "cutover": 50
+    },
+    "patch": "scenario/releases/02-stop-details.patch"
+  }
+]

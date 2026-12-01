@@ -2,6 +2,8 @@
 
 use serde_json::{Map, Value, json};
 
+use crate::js;
+
 const TOOL_CHOICE_TYPES: [&str; 4] = ["auto", "any", "none", "tool"];
 
 /// The error body for `message`.
@@ -14,7 +16,7 @@ pub fn error(message: &str) -> String {
 
 /// An integral number (`Number.isInteger`).
 pub(crate) fn integer(value: Option<&Value>) -> Option<f64> {
-    let number = value?.as_f64()?;
+    let number = js::number(value?.as_number()?);
     (number.is_finite() && number.fract() == 0.0).then_some(number)
 }
 
@@ -26,8 +28,7 @@ fn tool_name_ok(name: &str) -> bool {
 }
 
 fn text_block(value: &Value) -> bool {
-    value.get("type").and_then(Value::as_str) == Some("text")
-        && value.get("text").is_some_and(Value::is_string)
+    value.get("type").and_then(Value::as_str) == Some("text") && value.get("text").is_some_and(Value::is_string)
 }
 
 /// The suffix of the error message for a malformed content block.
@@ -130,10 +131,13 @@ pub fn validate(body: &Value) -> Result<(), String> {
             }
         }
     }
-    if let Some(temperature) = body.get("temperature") {
-        if !temperature.as_f64().is_some_and(|t| (0.0..=1.0).contains(&t)) {
-            return Err("temperature: expected a number between 0 and 1".into());
-        }
+    if let Some(temperature) = body.get("temperature")
+        && !temperature
+            .as_number()
+            .map(js::number)
+            .is_some_and(|t| (0.0..=1.0).contains(&t))
+    {
+        return Err("temperature: expected a number between 0 and 1".into());
     }
     if let Some(thinking) = body.get("thinking") {
         let kind = thinking.get("type").and_then(Value::as_str);
@@ -156,6 +160,9 @@ pub fn validate(body: &Value) -> Result<(), String> {
         if !ok {
             return Err("stop_sequences: expected a list of non-empty strings".into());
         }
+    }
+    if body.get("stream").is_some_and(|stream| !stream.is_boolean()) {
+        return Err("stream: expected a boolean".into());
     }
     if let Some(choice) = body.get("tool_choice") {
         let kind = choice.get("type").and_then(Value::as_str);

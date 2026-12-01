@@ -75,12 +75,11 @@ export class ClaudeError extends Error {
 }
 
 /**
- * POST /v1/messages and return the raw response bytes (the shadow replays
- * these exact bytes through both implementations). A 429 with a retry-after
- * cools the account down in the store and moves to the next one; a 401 gets
- * one claimed refresh.
+ * POST /v1/messages and return the successful response. A 429 with a
+ * retry-after cools the account down in the store and moves to the next one;
+ * a 401 gets one claimed refresh.
  */
-export async function sendRaw(body: MessagesBody, attempts = 4): Promise<Uint8Array> {
+async function post(body: MessagesBody, attempts = 4): Promise<Response> {
   const payload = JSON.stringify(shapeBody(body));
   let token: AccessToken = await auth.getAccessToken();
   let refreshed = false;
@@ -90,14 +89,13 @@ export async function sendRaw(body: MessagesBody, attempts = 4): Promise<Uint8Ar
       headers: headers(token.accessToken),
       body: payload,
     });
-    const bytes = new Uint8Array(await res.arrayBuffer());
     const resHeaders = Object.fromEntries(res.headers.entries());
     await auth.recordQuotaHeaders({ accessToken: token.accessToken, headers: resHeaders }).catch(() => null);
     if (res.ok) {
       await auth.markUsed(token.accountId);
-      return bytes;
+      return res;
     }
-    const text = new TextDecoder().decode(bytes);
+    const text = await res.text();
     if (res.status === 401 && !refreshed) {
       const next = await auth.handleUnauthorized({ accessToken: token.accessToken });
       if (next.retry && next.token) {
@@ -118,6 +116,51 @@ export async function sendRaw(body: MessagesBody, attempts = 4): Promise<Uint8Ar
   }
 }
 
+/** The raw response bytes. */
+export async function sendRaw(body: MessagesBody): Promise<Uint8Array> {
+  return new Uint8Array(await (await post(body)).arrayBuffer());
+}
+
+/**
+ * A streamed reply as the network delivered it: the SSE bytes in the chunks
+ * they arrived in. The shadow replays these exact chunks through both
+ * implementations, so chunk boundaries are part of what gets compared.
+ */
+export async function sendStream(body: MessagesBody): Promise<Uint8Array[]> {
+  const res = await post({ ...body, stream: true });
+  const chunks: Uint8Array[] = [];
+  for await (const chunk of res.body!) chunks.push(chunk);
+  return chunks;
+}
+
 export async function send(body: MessagesBody): Promise<any> {
   return JSON.parse(new TextDecoder().decode(await sendRaw(body)));
+}
+
+/**
+ * One structured answer: the model must answer by calling `tool`. Opus 5.5
+ * does not take a forced tool_choice, so the instruction is in the prompt and
+ * a reply without the call gets one reminder.
+ */
+export async function answerWithTool<T>(
+  model: string,
+  system: string,
+  user: string,
+  tool: { name: string; description: string; input_schema: object },
+): Promise<T> {
+  const messages: any[] = [{ role: "user", content: `${user}\n\nAnswer by calling the ${tool.name} tool.` }];
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const response = await send({
+      model,
+      max_tokens: 16_000,
+      thinking: { type: "adaptive" },
+      system: [{ type: "text", text: system }],
+      tools: [tool],
+      messages,
+    });
+    const call = response.content.find((b: any) => b.type === "tool_use" && b.name === tool.name);
+    if (call) return call.input as T;
+    messages.push({ role: "assistant", content: response.content }, { role: "user", content: `Call the ${tool.name} tool now.` });
+  }
+  throw new Error(`the model did not call ${tool.name}`);
 }

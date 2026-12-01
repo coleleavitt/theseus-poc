@@ -1,6 +1,7 @@
 // Stand-in for production traffic: a seeded mix of request shapes. The
 // requests exist only in memory during a shadow pass; nothing here is ever
-// written to disk or shown to the fixing agent.
+// written to disk or shown to the fixing agent. Records keep only these
+// feature flags, the way production logs which features a request used.
 
 export interface Features {
   tools: boolean;
@@ -10,6 +11,12 @@ export interface Features {
   system: "none" | "string" | "blocks";
   multi_turn: boolean;
   stop_sequences: boolean;
+  stream: boolean;
+  over_limit: boolean;
+  oversized: boolean;
+  screened: boolean;
+  lone_surrogate: boolean;
+  service_tier: boolean;
   invalid: boolean;
 }
 
@@ -21,6 +28,12 @@ export const FEATURE_FLAGS: FeatureFlag[] = [
   "temperature",
   "multi_turn",
   "stop_sequences",
+  "stream",
+  "over_limit",
+  "oversized",
+  "screened",
+  "lone_surrogate",
+  "service_tier",
   "invalid",
 ];
 
@@ -147,6 +160,12 @@ function features(partial: Partial<Features>): Features {
     system: "none",
     multi_turn: false,
     stop_sequences: false,
+    stream: false,
+    over_limit: false,
+    oversized: false,
+    screened: false,
+    lone_surrogate: false,
+    service_tier: false,
     invalid: false,
     ...partial,
   };
@@ -258,20 +277,67 @@ const TEMPLATES: [number, Template][] = [
       (b) => (b.tool_choice = { type: "tool", name: "nope" }),
       (b) => (b.system = 42),
       (b) => (b.messages = [{ role: "user", content: [{ type: "text" }] }]),
+      (b) => (b.stream = "yes"),
     ];
     const body = base();
     pick(r, mutations)(body);
     return { body, f: { invalid: true } };
   }],
 ];
+
+const SECRETS = [
+  "my api_key: sk-live-4f9a2c7e1b8d",
+  "password = hunter2hunter2",
+  "card 4242 4242 4242 4242 exp 12/29",
+  // Fullwidth forms: only NFKC folding turns these into the patterns.
+  "ｍｙ ａｐｉ＿ｋｅｙ＝ｓｋ－ｌｉｖｅ－１２３４５６７８",
+  "card ４２４２-４２４２-４２４２-４２４２",
+];
+const LOREM = "lorem ipsum dolor sit amet consectetur adipiscing elit sed do eiusmod tempor ";
+
+TEMPLATES.push(
+  // Customers pasting secrets; the screen rejects these before the model.
+  [3, (r) => ({
+    body: { model: TRAFFIC_MODEL, max_tokens: 100, messages: [{ role: "user", content: `Can you check this config? ${pick(r, SECRETS)}` }] },
+    f: { screened: true },
+  })],
+  // A pasted document far over the context window.
+  [2, (r) => ({
+    body: { model: TRAFFIC_MODEL, max_tokens: 200, messages: [{ role: "user", content: `Summarize:\n${LOREM.repeat(10_000 + Math.floor(r() * 3_000))}` }] },
+    f: { oversized: true },
+  })],
+  // A client that cut a string in the middle of an emoji: a lone surrogate.
+  [3, (r) => ({
+    body: { model: TRAFFIC_MODEL, max_tokens: 100, messages: [{ role: "user", content: `${pick(r, ["Ship it ", "Great work ", "See you "])}\ud83d` }] },
+    f: { lone_surrogate: true },
+  })],
+);
 const TOTAL_WEIGHT = TEMPLATES.reduce((n, [w]) => n + w, 0);
 
-function draw(r: Rand): { body: Record<string, any>; features: Features } {
+/** Product changes that have shipped in the legacy service, and the traffic that uses them. */
+export type Release = "service_tier";
+
+function draw(r: Rand, releases: ReadonlySet<Release>): { body: Record<string, any>; features: Features } {
   let x = r() * TOTAL_WEIGHT;
   for (const [w, template] of TEMPLATES) {
     x -= w;
     if (x < 0) {
       const { body, f } = template(r);
+      if (!f.invalid && !f.oversized && !f.screened) {
+        // Clients routinely ask for more output than the model allows.
+        if (r() < 0.12) {
+          body.max_tokens = pick(r, [65_536, 100_000, 128_000]);
+          f.over_limit = true;
+        }
+        if (r() < 0.3) {
+          body.stream = true;
+          f.stream = true;
+        }
+        if (releases.has("service_tier") && r() < 0.25) {
+          body.service_tier = r() < 0.1 ? "priority" : pick(r, ["auto", "standard_only"]);
+          f.service_tier = true;
+        }
+      }
       return { body, features: features(f) };
     }
   }
@@ -283,23 +349,29 @@ export function matches(f: Features, stratum: FeatureFlag[]): boolean {
 }
 
 /**
- * `n` requests. `boost` strata (feature sets of fixes awaiting verification)
- * get oversampled so each one sees traffic in the pass: the first requests
- * of the pass are drawn from them in turn.
+ * `n` requests. `boost` strata (feature sets of threads being verified or
+ * worked on) get oversampled so each one sees traffic in the pass: the first
+ * requests of the pass are drawn from them in turn.
  */
-export function generate(n: number, seed: number, boost: FeatureFlag[][] = [], perStratum = 4): TrafficRequest[] {
+export function generate(
+  n: number,
+  seed: number,
+  boost: FeatureFlag[][] = [],
+  releases: ReadonlySet<Release> = new Set(),
+  perStratum = 4,
+): TrafficRequest[] {
   const r = rng(seed);
   const out: TrafficRequest[] = [];
   for (const stratum of boost) {
-    for (let k = 0, tries = 0; k < perStratum && tries < 500; tries++) {
-      const d = draw(r);
+    for (let k = 0, tries = 0; k < perStratum && tries < 2000; tries++) {
+      const d = draw(r, releases);
       if (!matches(d.features, stratum)) continue;
       out.push({ id: `${seed}-${out.length}`, body: d.body, features: d.features });
       k++;
     }
   }
   while (out.length < n) {
-    const d = draw(r);
+    const d = draw(r, releases);
     out.push({ id: `${seed}-${out.length}`, body: d.body, features: d.features });
   }
   return out;

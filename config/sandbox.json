@@ -1,0 +1,5 @@
+{
+  "models": {
+    "claude-haiku-4-5": { "max_output_tokens": 64000, "context_window": 200000 }
+  }
+}

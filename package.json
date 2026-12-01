@@ -16,6 +16,10 @@
     "harness": "bun run src/harness.ts",
     "shadow": "bun run src/shadow_cli.ts",
     "local-check": "bun run src/local_check.ts",
+    "say": "bun run src/engineer.ts say",
+    "review": "bun run src/engineer.ts review",
+    "threads": "bun run src/engineer.ts threads",
+    "drift-check": "bun run src/drift_check.ts",
     "test": "bun test tests/ && cd port && cargo test --release --quiet",
     "typecheck": "tsc --noEmit"
   }

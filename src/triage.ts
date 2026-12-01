@@ -22,28 +22,38 @@ export interface PassSummary {
   compared: number;
   matched: number;
   diffs: number;
+  /** Differences an engineer approved as deliberate: not counted as mismatches. */
+  exempt: number;
   errors: number;
   modelCalls: number;
   matchRate: number;
+  /** Requests the port served (cutover), and how many of those diverged. */
+  portServed: number;
+  portDiffs: number;
 }
 
 export function summarize(records: ShadowRecord[]): PassSummary {
   const matched = records.filter((r) => r.outcome === "match").length;
   const diffs = records.filter((r) => r.outcome === "diff").length;
+  const exempt = records.filter((r) => r.outcome === "exempt").length;
   const compared = matched + diffs;
+  const served = records.filter((r) => r.served_by === "port");
   return {
     total: records.length,
     compared,
     matched,
     diffs,
-    errors: records.length - compared,
+    exempt,
+    errors: records.filter((r) => r.outcome === "error").length,
     modelCalls: records.filter((r) => r.model_called).length,
     matchRate: compared === 0 ? 1 : matched / compared,
+    portServed: served.length,
+    portDiffs: served.filter((r) => r.outcome === "diff").length,
   };
 }
 
 export function clusters(records: ShadowRecord[]): Cluster[] {
-  const compared = records.filter((r) => r.outcome !== "error").length;
+  const compared = records.filter((r) => r.outcome === "match" || r.outcome === "diff").length;
   const byKey = new Map<string, ShadowRecord[]>();
   for (const r of records) {
     if (r.outcome !== "diff" || !r.fingerprint) continue;
@@ -73,9 +83,9 @@ export function formatClusters(list: Cluster[], statusOf: (key: string) => strin
   return list
     .map((c) => {
       const f = c.fingerprint;
-      const where = `${f.step} / ${f.piece} (${f.relation})`;
+      const where = `${f.step} / ${f.piece} (${f.relation}, byte ${f.first_diff_byte}, ${f.port_len - f.legacy_len >= 0 ? "+" : ""}${f.port_len - f.legacy_len})`;
       const stratum = c.stratum.length ? c.stratum.join("+") : "-";
-      return `  ${c.key}  ${String(c.count).padStart(3)} req ${(c.share * 100).toFixed(0).padStart(3)}%  ${where.padEnd(48)} stratum ${stratum.padEnd(22)} ${statusOf(c.key)}`;
+      return `  ${c.key}  ${String(c.count).padStart(3)} req ${(c.share * 100).toFixed(0).padStart(3)}%  ${where.padEnd(64)} stratum ${stratum.padEnd(22)} ${statusOf(c.key)}`;
     })
     .join("\n");
 }

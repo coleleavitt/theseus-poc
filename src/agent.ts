@@ -1,18 +1,30 @@
 // The worker agent: Claude (through the shared account store) with tools
-// over this repository. It gets one fingerprint and nothing about the
-// traffic behind it, reproduces the divergence locally, fixes the port, and
-// submits. The harness re-checks every claim before an engineer sees the diff.
+// over its own worktree. It gets one thread (a fingerprint, a legacy change
+// to mirror, or a rule to sweep for) and nothing about the traffic behind
+// it, reproduces the problem locally, fixes the port, and submits. The
+// harness re-checks every claim before an engineer sees the diff, and
+// engineers' messages on the thread reach the worker while it works.
 import { appendFileSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, normalize, relative } from "node:path";
+import type { Channel } from "./channel.ts";
 import { send } from "./claude.ts";
-import { buildPort, ROOT, VAR_DIR } from "./impls.ts";
-import { localCheck } from "./local_check.ts";
-import { checkFixtures, lintDiff, portDiff, runCargoTests } from "./review.ts";
-import type { Cluster } from "./triage.ts";
+import { family } from "./compare.ts";
+import { ROOT, VAR_DIR, type Build } from "./impls.ts";
+import { localCheck, type LocalCheckResult } from "./local_check.ts";
+import { checkFixtures, configFile, lintDiff, loadFixtures, loadLints, runCargoTests } from "./review.ts";
 import type { Thread } from "./threads.ts";
+import type { Cluster } from "./triage.ts";
+import { gitOk, type Workspace } from "./workspace.ts";
 
 export const AGENT_MODEL = process.env.THESUS_AGENT_MODEL ?? "claude-opus-5-5";
 const MAX_RESULT = 14_000;
+
+export interface Repro {
+  request: unknown;
+  reply?: unknown;
+  reply_chunks?: string[];
+  config?: unknown;
+}
 
 export interface Submission {
   title: string;
@@ -20,6 +32,13 @@ export interface Submission {
   fix_summary: string;
   repro_request: unknown;
   repro_reply?: unknown;
+  repro_chunks?: string[];
+  repro_config?: unknown;
+  more_repros?: Repro[];
+}
+
+export function repros(s: Submission): Repro[] {
+  return [{ request: s.repro_request, reply: s.repro_reply, reply_chunks: s.repro_chunks, config: s.repro_config }, ...(s.more_repros ?? [])];
 }
 
 export interface Usage {
@@ -30,17 +49,28 @@ export interface Usage {
 }
 
 export interface WorkerOutcome {
-  status: "submitted" | "gave_up" | "out_of_turns";
+  status: "submitted" | "exemption" | "gave_up" | "out_of_turns";
   submission?: Submission;
   reason?: string;
   turns: number;
   usage: Usage;
 }
 
+const REPRO_PROPS = {
+  request: { description: "The customer request: a JSON object, or a string sent byte for byte." },
+  reply: { description: "A Messages API response object to replay; the fake model streams it one SSE event per chunk." },
+  reply_chunks: {
+    type: "array",
+    items: { type: "string" },
+    description: "The model's SSE stream as explicit network chunks (overrides reply), to test how chunk boundaries are handled.",
+  },
+  config: { type: "object", description: "A deployment config to use instead of config/sandbox.json." },
+};
+
 const TOOLS = [
   {
     name: "list_files",
-    description: "List a directory of the repository (recursive, sources only).",
+    description: "List a directory of your worktree (recursive, sources only).",
     input_schema: { type: "object", properties: { path: { type: "string" } }, required: ["path"] },
   },
   {
@@ -54,7 +84,7 @@ const TOOLS = [
   },
   {
     name: "grep",
-    description: "ripgrep a regex over legacy/ and port/ (or the given path). Returns file:line:text.",
+    description: "ripgrep a regex over legacy/, port/ and config/sandbox.json (or the given path). Returns file:line:text.",
     input_schema: { type: "object", properties: { pattern: { type: "string" }, path: { type: "string" } }, required: ["pattern"] },
   },
   {
@@ -74,17 +104,12 @@ const TOOLS = [
   {
     name: "local_check",
     description:
-      "Run one request through both implementations with a mocked model and show every difference in full. " +
-      "build 'baseline' is the build the fingerprint was recorded on; 'current' (default) rebuilds your working tree first. " +
-      "The reply (a Messages API response object) is replayed through the output steps; without it a plain text reply is used. " +
-      "Reports the fingerprint production would record for this input and whether it is the target.",
+      "Run one request through both implementations with a fake model and show every difference in full. " +
+      "build 'baseline' is the build the thread was assigned on; 'current' (default) rebuilds your worktree first. " +
+      "Uses config/sandbox.json unless you pass a config. Reports the fingerprint production would record and whether it is this thread's.",
     input_schema: {
       type: "object",
-      properties: {
-        request: { description: "The customer request: a JSON object, or a string sent byte for byte." },
-        reply: { description: "Optional model reply to replay: a JSON object, or a string sent byte for byte." },
-        build: { type: "string", enum: ["current", "baseline"] },
-      },
+      properties: { ...REPRO_PROPS, build: { type: "string", enum: ["current", "baseline"] } },
       required: ["request"],
     },
   },
@@ -96,123 +121,118 @@ const TOOLS = [
   {
     name: "submit_fix",
     description:
-      "Submit the fix. The harness checks that the repro reproduces the target fingerprint on the baseline build, " +
-      "matches on your build, that all fixtures and tests pass and that the diff takes no shortcuts. Returns the problems, or hands the diff to an engineer.",
+      "Submit the fix. The harness checks that the repro shows the problem on the baseline build and matches on yours, " +
+      "that all fixtures and tests pass and that the diff takes no shortcuts. Returns the problems, or hands the diff to an engineer.",
     input_schema: {
       type: "object",
       properties: {
         title: { type: "string", description: "Commit subject: imperative, at most 60 characters." },
         root_cause: { type: "string", description: "One sentence: which inputs diverge and why." },
         fix_summary: { type: "string" },
-        repro_request: { description: "The request that reproduces the target fingerprint." },
-        repro_reply: { description: "The model reply the repro needs (output-step fingerprints)." },
+        repro_request: REPRO_PROPS.request,
+        repro_reply: REPRO_PROPS.reply,
+        repro_chunks: REPRO_PROPS.reply_chunks,
+        repro_config: REPRO_PROPS.config,
+        more_repros: {
+          type: "array",
+          description: "Further repros (a sweep fixing several places submits one per place).",
+          items: { type: "object", properties: REPRO_PROPS, required: ["request"] },
+        },
       },
       required: ["title", "root_cause", "fix_summary", "repro_request"],
     },
   },
   {
+    name: "propose_exemption",
+    description:
+      "Propose that this difference is deliberate or cannot be matched, instead of a fix. An engineer decides; " +
+      "if approved, matching records stop counting as mismatches. Explain why matching the legacy bytes is wrong or impossible.",
+    input_schema: { type: "object", properties: { reason: { type: "string" } }, required: ["reason"] },
+  },
+  {
     name: "give_up",
-    description: "Stop without a fix and say what blocked you.",
+    description: "Stop without a fix and say what blocked you (for a sweep: that nothing violates the rule).",
     input_schema: { type: "object", properties: { reason: { type: "string" } }, required: ["reason"] },
   },
 ];
 
+function fixesSoFar(): string {
+  const lines = loadFixtures(ROOT).map(({ fixture }) => `- ${fixture.thread}: ${fixture.root_cause}`);
+  return [...new Set(lines)].join("\n") || "(none yet)";
+}
+
 function systemPrompt(): string {
-  return `You are a parity worker on the Rust port of a gateway service. The legacy TypeScript service in legacy/pipeline.ts runs production today and is the definition of correct. The Rust port in port/ must produce byte-identical output at every pipeline step: validate, resolve_settings, build_prompt (before the model call), process_output and count_usage (on the model's reply).
+  const lints = loadLints();
+  return `You are a parity worker on the Rust port of a gateway service. The legacy TypeScript service in legacy/pipeline.ts runs production today and is the definition of correct. The Rust port in port/ must produce byte-identical output at every pipeline step: validate, resolve_settings, build_prompt, tokenize, screen and upstream (before the model call), process_output and count_usage (on the model's streamed reply).
 
-Production shadows live traffic through both implementations. The model runs once per request on the legacy prompt and its reply is replayed through both output paths. You cannot see that traffic: customer requests are private. When outputs differ, production records only a fingerprint: the step, the piece of the step's output (label, index and count), the byte length on each side, the byte offset of the first difference, and how the lengths relate. Text is never recorded. A request records only its first divergence, and the same bug leaves the same fingerprint key across requests.
+Production shadows live traffic through both implementations. The model runs once per request and its SSE stream is replayed, in the network chunks it arrived in, through both output paths. You cannot see that traffic: customer requests are private. When outputs differ, production records only a fingerprint: the step, the piece of the step's output (label, index and count), the byte length on each side, the byte offset of the first difference, and how the lengths relate. Text is never recorded. A request records only its first divergence. One bug can leave several fingerprint keys (the same mistake at different offsets); the coordinator links them to one thread.
 
-Your job, for one fingerprint:
+The sandbox is not production. Your local_check uses config/sandbox.json, while production runs with its own deployment config, which you cannot read and which may be stale or encoded differently in the sandbox. Your fake model streams one SSE event per chunk unless you pass reply_chunks; the real network does not promise that. When a fix matches locally but the fingerprint stays on traffic, suspect these differences and test them with the config and reply_chunks parameters.
+
+You work in your own git worktree; paths are relative to it. Other workers fix other threads at the same time.
+
+How to work a thread:
 1. Hypothesize which inputs produce this shape of difference. Read the legacy code for that step and the port code for it. Same length usually means reordering or substitution; a shorter port piece means the port drops or fails to escape something; a longer one means it adds or keeps something.
-2. Reproduce: write a request (and for process_output or count_usage, the model reply to replay) and run local_check with build "baseline" until the fingerprint it reports is the target key. Inputs you write are yours, so local_check shows full text.
+2. Reproduce: write a request (and for output steps, the model reply to replay) and run local_check with build "baseline" until it reports this thread's fingerprint, or the same step, piece and length relation. Inputs you write are yours, so local_check shows full text.
 3. Fix the port so the legacy behavior holds for the whole class of inputs, not just your repro. Then run local_check on the current build until it reports MATCH, and run run_tests.
 4. Sweep: look for the same class of bug elsewhere in port/ and fix it in the same change.
-5. Call submit_fix. If it reports problems, fix them and submit again.
+5. Call submit_fix. If it reports problems, fix them and submit again. If matching the legacy is wrong or impossible, call propose_exemption instead.
 
 Work efficiently: read the relevant files in full once, keep hypotheses concrete, and prefer one decisive local_check over many small ones.
 
-${readFileSync(join(ROOT, "AGENTS.md"), "utf8")}`;
+${readFileSync(join(ROOT, "AGENTS.md"), "utf8")}
+## Lints every diff must pass
+${lints.length ? lints.map((l) => `- \`${l.pattern}\` in ${l.paths ?? "port/src/"}: ${l.message}`).join("\n") : "(none yet)"}
+
+## Fixes so far
+${fixesSoFar()}`;
 }
 
-function taskPrompt(thread: Thread, cluster: Cluster, baseline: string): string {
-  return `Thread ${thread.key}: a new fingerprint on build ${baseline}.
-
-Fingerprint (first request):
-${JSON.stringify(cluster.fingerprint, null, 2)}
-
-Cluster: ${cluster.count} requests this pass (${(cluster.share * 100).toFixed(1)}% of compared traffic).
-Feature flags every one of these requests had: ${cluster.stratum.length ? cluster.stratum.join(", ") : "(none in common)"}.
-Shapes seen (piece_index/pieces, legacy_len, port_len, first_diff_byte):
-${cluster.samples.map((s) => `  ${s.piece_index}/${s.pieces}  ${s.legacy_len}  ${s.port_len}  ${s.first_diff_byte}`).join("\n")}
-${thread.reopened ? `\nThis thread was reopened ${thread.reopened} time(s): an earlier fix did not make the fingerprint disappear from live traffic.` : ""}${thread.attempts ? `\nEarlier workers failed on this thread ${thread.attempts} time(s).` : ""}
-
-Reproduce it, fix the port, and submit.`;
+function clip(text: string, max = MAX_RESULT): string {
+  return text.length <= max ? text : text.slice(0, max) + `\n… (${text.length - max} more characters)`;
 }
 
-const DENIED = ["var", "node_modules", ".git", "port/target"];
-
-function resolvePath(path: string): string {
-  const rel = normalize(path).replace(/^\.?\/+/, "");
-  const abs = join(ROOT, rel);
-  const back = relative(ROOT, abs);
-  if (back.startsWith("..") || DENIED.some((d) => back === d || back.startsWith(d + "/"))) {
-    throw new Error(`${path}: outside the files you may read`);
-  }
-  return abs;
-}
-
-function writablePath(path: string): string {
-  const abs = resolvePath(path);
-  const rel = relative(ROOT, abs);
-  if (!rel.startsWith("port/") || rel.startsWith("port/tests/fixtures/") || !/\.(rs|toml)$/.test(rel)) {
-    throw new Error(`${path}: you may only write .rs and .toml files under port/ (not port/tests/fixtures/)`);
-  }
-  return abs;
-}
-
-function listFiles(path: string): string {
-  const root = resolvePath(path);
-  const out: string[] = [];
-  const walk = (dir: string) => {
-    for (const name of readdirSync(dir).sort()) {
-      const abs = join(dir, name);
-      const rel = relative(ROOT, abs);
-      if (DENIED.some((d) => rel === d || rel.startsWith(d + "/"))) continue;
-      if (statSync(abs).isDirectory()) walk(abs);
-      else out.push(`${rel}  (${statSync(abs).size} B)`);
+async function taskPrompt(thread: Thread, clusters: Cluster[], ws: Workspace, baseline: string): Promise<string> {
+  const parts: string[] = [`Thread ${thread.id} (${thread.kind}): ${thread.title}. You start from build ${baseline}.`];
+  if (thread.kind === "fingerprint") {
+    parts.push(`Largest fingerprint linked to this bug:\n${JSON.stringify(thread.fingerprint, null, 2)}`);
+    if (clusters.length) {
+      parts.push(
+        `Keys seen this pass (${thread.keys.length} linked in all):\n` +
+          clusters
+            .map((c) => `  ${c.key}  ${family(c.fingerprint)}  ${c.count} requests (${(c.share * 100).toFixed(1)}%)  shapes ${c.samples.map((s) => `${s.piece_index}/${s.pieces}:${s.legacy_len}/${s.port_len}@${s.first_diff_byte}`).join(" ")}`)
+            .join("\n"),
+      );
     }
-  };
-  walk(root);
-  return out.join("\n") || "(empty)";
+    parts.push(`Feature flags every one of these requests had: ${thread.stratum.length ? thread.stratum.join(", ") : "(none in common)"}.`);
+  }
+  if (thread.kind === "drift" && thread.drift) {
+    const diff = await gitOk(ws.dir, "diff", thread.drift.from, thread.drift.to, "--", "legacy/");
+    parts.push(
+      `The legacy service changed (${thread.drift.from}..${thread.drift.to}); the port must mirror it. The coordinator's review:\n${thread.drift.summary}\n\nThe legacy diff:\n\`\`\`diff\n${clip(diff, 8000)}\n\`\`\`\nRepro: an input that diverges on the baseline build because of this change, and matches on yours.`,
+    );
+  }
+  if (thread.kind === "sweep" && thread.rule) {
+    parts.push(
+      `An engineer approved this rule:\n  ${thread.rule}\nSearch the port for code that breaks it. For each place where you can show a divergence, fix it and give a repro that diverges on the baseline build and matches on yours (repro_request for the first, more_repros for the rest). If nothing breaks the rule, call give_up and say so.`,
+    );
+  }
+  for (const fix of thread.fixes) {
+    const diff = await gitOk(ws.dir, "show", "--format=", fix.commit, "--", "port/src", "port/Cargo.toml").catch(() => "");
+    parts.push(
+      `An earlier fix on this thread (${fix.commit}, merged in pass ${fix.pass}) did not remove the bug from production traffic.\nRoot cause it claimed: ${fix.root_cause}\nWhat it did: ${fix.fix_summary}\nIts diff:\n\`\`\`diff\n${clip(diff, 6000)}\n\`\`\``,
+    );
+  }
+  if (thread.notes.length) parts.push(`Notes on the thread:\n${thread.notes.map((n) => `- ${n}`).join("\n")}`);
+  if (thread.attempts) parts.push(`Earlier workers ended without a merged fix ${thread.attempts} time(s).`);
+  parts.push("Reproduce it, fix the port, and submit.");
+  return parts.join("\n\n");
 }
 
-function readFile(path: string, offset = 1, limit = 600): string {
-  const lines = readFileSync(resolvePath(path), "utf8").split("\n");
-  const from = Math.max(1, offset);
-  const slice = lines.slice(from - 1, from - 1 + limit);
-  const body = slice.map((l, i) => `${String(from + i).padStart(5)}  ${l}`).join("\n");
-  const more = from - 1 + limit < lines.length ? `\n… ${lines.length - (from - 1 + limit)} more lines` : "";
-  return body + more;
-}
+const DENIED = ["var", "node_modules", ".git", "port/target", "src", "scenario", "runs", "config/production.json", "tests"];
 
-async function grep(pattern: string, path?: string): Promise<string> {
-  const targets = path ? [resolvePath(path)] : [join(ROOT, "legacy"), join(ROOT, "port", "src"), join(ROOT, "port", "tests"), join(ROOT, "port", "Cargo.toml")];
-  const proc = Bun.spawn(["rg", "-n", "--no-heading", "--glob", "!target", "-e", pattern, ...targets], { stdout: "pipe", stderr: "pipe" });
-  const [out, err] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
-  return (out.replaceAll(ROOT + "/", "") || err || "(no matches)").trim();
-}
-
-function editFile(path: string, oldString: string, newString: string): string {
-  const abs = writablePath(path);
-  const text = readFileSync(abs, "utf8");
-  const count = text.split(oldString).length - 1;
-  if (count !== 1) throw new Error(`old_string occurs ${count} times in ${path}; it must occur exactly once`);
-  writeFileSync(abs, text.replace(oldString, () => newString));
-  return `edited ${path}`;
-}
-
-function clip(text: string): string {
-  return text.length <= MAX_RESULT ? text : text.slice(0, MAX_RESULT) + `\n… (${text.length - MAX_RESULT} more characters)`;
+function denied(rel: string): boolean {
+  return DENIED.some((d) => rel === d || rel.startsWith(d + "/"));
 }
 
 export class Worker {
@@ -220,15 +240,37 @@ export class Worker {
   readonly usage: Usage = { input: 0, output: 0, cache_read: 0, cache_write: 0 };
   turns = 0;
   private readonly transcript: string;
+  private readonly scratch: string;
 
   constructor(
     readonly thread: Thread,
-    readonly cluster: Cluster,
-    readonly baseline: { id: string; binary: string },
+    readonly clusters: Cluster[],
+    readonly ws: Workspace,
+    readonly baseline: Build,
+    readonly channel: Channel,
     readonly maxTurns = 45,
   ) {
     mkdirSync(join(VAR_DIR, "agents"), { recursive: true });
-    this.transcript = join(VAR_DIR, "agents", `${thread.key}-attempt${thread.attempts + 1}.jsonl`);
+    this.transcript = join(VAR_DIR, "agents", `${thread.id}-attempt${thread.attempts + 1}.jsonl`);
+    this.scratch = join(VAR_DIR, "tmp", thread.id);
+    mkdirSync(this.scratch, { recursive: true });
+  }
+
+  private resolve(path: string): string {
+    const rel = normalize(path).replace(/^\.?\/+/, "");
+    const abs = join(this.ws.dir, rel);
+    const back = relative(this.ws.dir, abs);
+    if (back.startsWith("..") || denied(back)) throw new Error(`${path}: outside the files you may read`);
+    return abs;
+  }
+
+  private writable(path: string): string {
+    const abs = this.resolve(path);
+    const rel = relative(this.ws.dir, abs);
+    if (!rel.startsWith("port/") || rel.startsWith("port/tests/fixtures/") || !/\.(rs|toml)$/.test(rel)) {
+      throw new Error(`${path}: you may only write .rs and .toml files under port/ (not port/tests/fixtures/)`);
+    }
+    return abs;
   }
 
   private log(entry: unknown) {
@@ -236,19 +278,20 @@ export class Worker {
   }
 
   private note(text: string) {
-    console.log(`    [worker ${this.thread.key}] ${text}`);
+    console.log(`    [${this.thread.id}] ${text}`);
   }
 
   async start(): Promise<WorkerOutcome> {
-    return this.run(taskPrompt(this.thread, this.cluster, this.baseline.id));
+    return this.run(await taskPrompt(this.thread, this.clusters, this.ws, this.baseline.id));
   }
 
-  /** Continue the same conversation (an engineer's rejection, for example). */
+  /** Continue the same conversation (an engineer's rejection, a merge conflict). */
   async run(userText: string): Promise<WorkerOutcome> {
     this.messages.push({ role: "user", content: [{ type: "text", text: userText }] });
     this.log({ role: "user", text: userText });
     const system = [{ type: "text", text: systemPrompt(), cache_control: { type: "ephemeral" } }];
     for (let turnsThisRun = 0; turnsThisRun < this.maxTurns; turnsThisRun++) {
+      await this.deliverMessages();
       this.turns++;
       const response = await send({
         model: AGENT_MODEL,
@@ -268,7 +311,7 @@ export class Worker {
       for (const b of response.content) if (b.type === "text" && b.text.trim()) this.note(b.text.trim().split("\n")[0]!.slice(0, 160));
       const calls = response.content.filter((b: any) => b.type === "tool_use");
       if (calls.length === 0) {
-        this.messages.push({ role: "user", content: [{ type: "text", text: "Continue with the tools. Finish with submit_fix or give_up." }] });
+        this.messages.push({ role: "user", content: [{ type: "text", text: "Continue with the tools. Finish with submit_fix, propose_exemption or give_up." }] });
         continue;
       }
       const results: any[] = [];
@@ -285,28 +328,43 @@ export class Worker {
     return { status: "out_of_turns", turns: this.turns, usage: this.usage };
   }
 
+  /** Engineers' messages on the thread, added to the conversation as they arrive. */
+  private async deliverMessages(): Promise<void> {
+    const fresh = await this.channel.inbox(this.thread).catch(() => []);
+    if (fresh.length === 0) return;
+    this.thread.notes.push(...fresh.map((m) => `engineer: ${m}`));
+    const text = fresh.map((m) => `An engineer wrote on the thread: ${m}`).join("\n\n");
+    this.note(`engineer message delivered`);
+    this.log({ role: "user", text });
+    const last = this.messages.at(-1);
+    if (last?.role === "user") last.content = [...last.content, { type: "text", text }];
+    else this.messages.push({ role: "user", content: [{ type: "text", text }] });
+  }
+
   private async call(name: string, input: any): Promise<{ text: string; done?: WorkerOutcome }> {
     this.note(`${name} ${describeCall(name, input)}`);
     try {
       switch (name) {
         case "list_files":
-          return { text: listFiles(input.path ?? ".") };
+          return { text: this.listFiles(input.path ?? ".") };
         case "read_file":
-          return { text: readFile(input.path, input.offset, input.limit) };
+          return { text: this.readFile(input.path, input.offset, input.limit) };
         case "grep":
-          return { text: await grep(input.pattern, input.path) };
+          return { text: await this.grep(input.pattern, input.path) };
         case "write_file":
-          mkdirSync(dirname(writablePath(input.path)), { recursive: true });
-          writeFileSync(writablePath(input.path), input.content);
+          mkdirSync(dirname(this.writable(input.path)), { recursive: true });
+          writeFileSync(this.writable(input.path), input.content);
           return { text: `wrote ${input.path}` };
         case "edit_file":
-          return { text: editFile(input.path, input.old_string, input.new_string) };
+          return { text: this.editFile(input.path, input.old_string, input.new_string) };
         case "local_check":
-          return { text: await this.localCheck(input) };
+          return { text: await this.localCheckTool(input) };
         case "run_tests":
           return { text: await this.runTests() };
         case "submit_fix":
           return this.submit(input as Submission);
+        case "propose_exemption":
+          return { text: "ok", done: { status: "exemption", reason: input.reason, turns: this.turns, usage: this.usage } };
         case "give_up":
           return { text: "ok", done: { status: "gave_up", reason: input.reason, turns: this.turns, usage: this.usage } };
         default:
@@ -317,54 +375,134 @@ export class Worker {
     }
   }
 
+  private listFiles(path: string): string {
+    const root = this.resolve(path);
+    const out: string[] = [];
+    const walk = (dir: string) => {
+      for (const name of readdirSync(dir).sort()) {
+        const abs = join(dir, name);
+        const rel = relative(this.ws.dir, abs);
+        if (denied(rel)) continue;
+        if (statSync(abs).isDirectory()) walk(abs);
+        else out.push(`${rel}  (${statSync(abs).size} B)`);
+      }
+    };
+    walk(root);
+    return out.join("\n") || "(empty)";
+  }
+
+  private readFile(path: string, offset = 1, limit = 600): string {
+    const lines = readFileSync(this.resolve(path), "utf8").split("\n");
+    const from = Math.max(1, offset);
+    const slice = lines.slice(from - 1, from - 1 + limit);
+    const body = slice.map((l, i) => `${String(from + i).padStart(5)}  ${l}`).join("\n");
+    const more = from - 1 + limit < lines.length ? `\n… ${lines.length - (from - 1 + limit)} more lines` : "";
+    return body + more;
+  }
+
+  private async grep(pattern: string, path?: string): Promise<string> {
+    const d = this.ws.dir;
+    const targets = path ? [this.resolve(path)] : [join(d, "legacy"), join(d, "port", "src"), join(d, "port", "tests"), join(d, "port", "Cargo.toml"), join(d, "config", "sandbox.json")];
+    const proc = Bun.spawn(["rg", "-n", "--no-heading", "--glob", "!target", "-e", pattern, ...targets], { stdout: "pipe", stderr: "pipe" });
+    const [out, err] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
+    return (out.replaceAll(d + "/", "") || err || "(no matches)").trim();
+  }
+
+  private editFile(path: string, oldString: string, newString: string): string {
+    const abs = this.writable(path);
+    const text = readFileSync(abs, "utf8");
+    const count = text.split(oldString).length - 1;
+    if (count !== 1) throw new Error(`old_string occurs ${count} times in ${path}; it must occur exactly once`);
+    writeFileSync(abs, text.replace(oldString, () => newString));
+    return `edited ${path}`;
+  }
+
   private async currentBinary(): Promise<string> {
-    const build = await buildPort();
+    const build = await this.ws.build();
     if (!build.ok) throw new Error(`cargo build failed:\n${build.output}`);
     return build.binary;
   }
 
-  private async localCheck(input: any): Promise<string> {
-    const binary = input.build === "baseline" ? this.baseline.binary : await this.currentBinary();
-    const result = await localCheck({ request: input.request, reply: input.reply, binary });
-    const target = this.thread.key;
-    const verdict = result.fingerprint?.key === target ? "this IS the target fingerprint" : `target is ${target}: not this one`;
-    return `build ${input.build === "baseline" ? `baseline ${this.baseline.id}` : "current"}\n${result.report}\n${result.fingerprint ? verdict : ""}`.trim();
+  private check(r: Repro, binary: string, tag: string): Promise<LocalCheckResult> {
+    return localCheck({
+      request: r.request,
+      reply: r.reply,
+      replyChunks: r.reply_chunks,
+      config: configFile(r.config, this.scratch, tag),
+      binary,
+      checkout: this.ws.dir,
+    });
+  }
+
+  /** Whether a fingerprint is this thread's: one of its keys, or the same step, piece and length relation. */
+  private isTarget(fp: LocalCheckResult["fingerprint"]): boolean {
+    if (!fp) return false;
+    if (this.thread.kind !== "fingerprint") return true;
+    const families = new Set([this.thread.fingerprint, ...this.clusters.map((c) => c.fingerprint)].filter(Boolean).map((f) => family(f!)));
+    return this.thread.keys.includes(fp.key) || families.has(family(fp));
+  }
+
+  private async localCheckTool(input: any): Promise<string> {
+    const baseline = input.build === "baseline";
+    const binary = baseline ? this.baseline.binary : await this.currentBinary();
+    const result = await this.check(input, binary, "check");
+    const verdict = !result.fingerprint
+      ? ""
+      : this.thread.kind !== "fingerprint"
+        ? "(a divergence)"
+        : this.thread.keys.includes(result.fingerprint.key)
+          ? "this IS one of this thread's fingerprint keys"
+          : this.isTarget(result.fingerprint)
+            ? "same step, piece and length relation as this thread (a different offset)"
+            : `not this thread's fingerprint (thread ${this.thread.id}: ${this.thread.fingerprint ? family(this.thread.fingerprint) : "-"})`;
+    return `build ${baseline ? `baseline ${this.baseline.id}` : "current"}${input.config ? " with your config" : " with config/sandbox.json"}\n${result.report}\n${verdict}`.trim();
   }
 
   private async runTests(): Promise<string> {
     const binary = await this.currentBinary();
-    const cargo = await runCargoTests();
-    const fixtures = await checkFixtures(binary);
+    const cargo = await runCargoTests(this.ws.dir, this.ws.targetDir);
+    const fixtures = await checkFixtures(binary, this.ws.dir, this.scratch);
     return `cargo test: ${cargo.ok ? "ok" : "FAILED"}\n${cargo.output}\n\nregression fixtures: ${fixtures.failures.length === 0 ? `all ${fixtures.count} match` : fixtures.failures.join("\n")}`;
   }
 
   private async submit(s: Submission): Promise<{ text: string; done?: WorkerOutcome }> {
     const problems: string[] = [];
+    const all = repros(s);
     if (s.repro_request === undefined) problems.push("repro_request is missing");
-    const before = await localCheck({ request: s.repro_request, reply: s.repro_reply, binary: this.baseline.binary });
-    if (before.fingerprint?.key !== this.thread.key) {
-      problems.push(`the repro does not reproduce ${this.thread.key} on the baseline build (it gives ${before.fingerprint?.key ?? "MATCH"})`);
+    const build = await this.ws.build();
+    for (const [i, r] of all.entries()) {
+      const name = i === 0 ? "repro" : `more_repros[${i - 1}]`;
+      const before = await this.check(r, this.baseline.binary, `before-${i}`);
+      if (i === 0 || this.thread.kind === "sweep") {
+        if (!before.fingerprint) problems.push(`${name} matches on the baseline build: it does not show the problem`);
+        else if (!this.isTarget(before.fingerprint)) {
+          problems.push(`${name} gives ${before.fingerprint.key} (${family(before.fingerprint)}) on the baseline build, not this thread's fingerprint`);
+        }
+      }
+      if (build.ok) {
+        const after = await this.check(r, build.binary, `after-${i}`);
+        if (!after.match) problems.push(`${name} still diverges on your build:\n${after.report}`);
+      }
     }
-    const build = await buildPort();
     if (!build.ok) {
       problems.push(`the port does not build:\n${build.output}`);
     } else {
-      const after = await localCheck({ request: s.repro_request, reply: s.repro_reply, binary: build.binary });
-      if (!after.match) problems.push(`the repro still diverges on your build:\n${after.report}`);
-      const fixtures = await checkFixtures(build.binary);
+      const fixtures = await checkFixtures(build.binary, this.ws.dir, this.scratch);
       problems.push(...fixtures.failures.map((f) => `regression fixture fails: ${f}`));
-      const cargo = await runCargoTests();
+      const cargo = await runCargoTests(this.ws.dir, this.ws.targetDir);
       if (!cargo.ok) problems.push(`cargo test fails:\n${cargo.output}`);
     }
-    problems.push(...lintDiff(await portDiff(), s));
+    const outside = (await this.ws.changedPaths()).filter((p) => !p.startsWith("port/"));
+    if (outside.length) problems.push(`the change touches files outside port/: ${outside.join(", ")}`);
+    problems.push(...lintDiff(await this.ws.diff(), all.map((r) => [r.request, r.reply, r.reply_chunks]), this.ws.dir));
     if (problems.length > 0) return { text: `NOT ACCEPTED. Fix these and submit again:\n- ${problems.join("\n- ")}` };
     return { text: "Accepted: handed to an engineer for review.", done: { status: "submitted", submission: s, turns: this.turns, usage: this.usage } };
   }
 }
 
 function describeCall(name: string, input: any): string {
-  if (name === "local_check") return `(${input.build ?? "current"})`;
-  if (name === "submit_fix" || name === "give_up") return "";
+  if (name === "local_check") return `(${input.build ?? "current"}${input.config ? ", own config" : ""}${input.reply_chunks ? `, ${input.reply_chunks.length} chunks` : ""})`;
+  if (["submit_fix", "give_up", "propose_exemption"].includes(name)) return "";
   return input.path ?? input.pattern ?? "";
 }
 

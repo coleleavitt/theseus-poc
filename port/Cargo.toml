@@ -6,6 +6,17 @@ publish = false
 description = "Rust port of the legacy gateway pipeline (legacy/pipeline.ts is the definition of correct)"
 
 [dependencies]
+indexmap = "2"
+regex = "1"
+# Number::prototype.toString: the shortest round-trip digits, in JavaScript's notation.
+ryu-js = "1"
 serde = { version = "1", features = ["derive"] }
 # preserve_order: objects keep the key order of the request, as JavaScript does.
-serde_json = { version = "1", features = ["preserve_order"] }
+# arbitrary_precision: numbers keep their text, which the port reads as
+#   JavaScript does (`1e400` is Infinity rather than an error).
+# unbounded_depth: JSON.parse has no nesting limit of 128.
+serde_json = { version = "1", features = ["preserve_order", "arbitrary_precision", "unbounded_depth"] }
+# The legacy runtime (Bun 1.4.2, ICU 78) is on Unicode 17.0; these versions
+# are the last on 17.0.
+unicode-normalization = "=0.1.25"
+unicode-properties = { version = "=0.1.4", default-features = false, features = ["general-category"] }
