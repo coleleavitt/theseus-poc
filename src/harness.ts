@@ -7,7 +7,7 @@
 // back when the port serves a divergence.
 //
 //   bun run harness [--passes 30] [--requests 80] [--seed 3000] [--workers 3]
-//                   [--auto-approve] [--github owner/repo] [--run <name>]
+//                   [--auto-approve] [--github owner/repo [--reviewers a,b]] [--run <name>]
 //                   [--no-cutover] [--interval 45]
 //   bun run shadow  [--requests 80] [--seed 3000]           (one pass, no workers)
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -44,6 +44,7 @@ interface Options {
   workers: number;
   autoApprove: boolean;
   github?: string;
+  reviewers?: string[];
   run: string;
   minEvidence: number;
   cleanPasses: number;
@@ -67,6 +68,7 @@ function parseArgs(argv: string[], dispatch: boolean): Options {
     workers: num("--workers", 3),
     autoApprove: argv.includes("--auto-approve"),
     github: value("--github"),
+    reviewers: value("--reviewers")?.split(","),
     run: value("--run") ?? `seed${seed}`,
     minEvidence: num("--min-evidence", 3),
     cleanPasses: num("--clean-passes", 1),
@@ -701,7 +703,8 @@ export async function main(argv: string[], dispatch: boolean): Promise<void> {
   const state = loadState(opts.run, head);
   let channel: Channel = new LocalChannel();
   if (opts.github) {
-    const gh = new GitHubChannel(opts.github, `run/${state.run}`, ROOT);
+    const reviewers = opts.reviewers ?? [(await Bun.$`gh api user --jq .login`.text()).trim()];
+    const gh = new GitHubChannel(opts.github, `run/${state.run}`, ROOT, reviewers);
     await gh.publishBase();
     channel = gh;
   }

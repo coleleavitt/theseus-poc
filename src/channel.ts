@@ -6,6 +6,7 @@
 // Local engineers answer with `bun run say <thread> <message>` and
 // `bun run review <thread> approve|<reason>`; on GitHub they comment on the
 // issue, and comment `/approve` (or anything else: a rejection) on the PR.
+// Only the reviewers' comments count (`--reviewers`, default: the gh user).
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { VAR_DIR } from "./impls.ts";
@@ -133,9 +134,11 @@ export class GitHubChannel implements Channel {
     readonly repo: string,
     readonly base: string,
     readonly root: string,
+    /** GitHub logins whose comments count as an engineer's. */
+    readonly reviewers: string[],
     readonly remote = "github",
   ) {
-    this.name = `github ${repo} (base ${base})`;
+    this.name = `github ${repo} (base ${base}, reviewers ${reviewers.join(", ")})`;
     this.state = existsSync(this.statePath) ? JSON.parse(readFileSync(this.statePath, "utf8")) : { seen: {} };
   }
 
@@ -152,17 +155,21 @@ export class GitHubChannel implements Channel {
     return gh([kind, "comment", String(n), "--repo", this.repo, "--body-file", "-"], clip(`${MARK}\n**${who}:** ${text}`));
   }
 
-  /** Human comments on an issue or PR that this channel has not returned yet. */
+  /**
+   * The engineers' comments on an issue or PR that this channel has not
+   * returned yet: comments by the reviewers, without the harness's mark.
+   * Review bots on the repository comment too; they are not engineers.
+   */
   private async humanComments(n: number): Promise<string[]> {
     const raw = await gh(["api", `repos/${this.repo}/issues/${n}/comments?per_page=100`]);
     const key = String(n);
     const seen = this.state.seen[key] ?? 0;
-    const fresh = (JSON.parse(raw) as { id: number; body: string }[]).filter((c) => c.id > seen);
+    const fresh = (JSON.parse(raw) as { id: number; body: string; user: { login: string } }[]).filter((c) => c.id > seen);
     if (fresh.length) {
       this.state.seen[key] = Math.max(...fresh.map((c) => c.id));
       this.save();
     }
-    return fresh.filter((c) => !c.body.includes(MARK)).map((c) => c.body.trim());
+    return fresh.filter((c) => this.reviewers.includes(c.user.login) && !c.body.includes(MARK)).map((c) => c.body.trim());
   }
 
   async open(thread: Thread, summary: string): Promise<void> {
