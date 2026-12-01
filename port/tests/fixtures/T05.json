@@ -1,0 +1,16 @@
+[
+  {
+    "thread": "T05",
+    "root_cause": "Requests whose max_tokens exceeds the configured model's max_output_tokens: legacy resolveSettings clamps with Math.min(body.max_tokens, limit), while the port never consulted the config and copied max_tokens verbatim (diff at byte 41, the first digit of max_tokens).",
+    "request": {
+      "model": "claude-haiku-4-5",
+      "max_tokens": 100000,
+      "messages": [
+        {
+          "role": "user",
+          "content": "hi"
+        }
+      ]
+    }
+  }
+]

@@ -21,7 +21,7 @@ impl Config {
     /// The limits of `model`, if the config names it.
     pub fn model(&self, model: &str) -> Option<ModelConfig> {
         let entry = self.models.get(model)?;
-        let limit = |name: &str| entry.get(name).and_then(Value::as_u64).map(|n| n as f64);
+        let limit = |name: &str| entry.get(name).and_then(Value::as_f64);
         Some(ModelConfig {
             max_output_tokens: limit("max_output_tokens"),
             context_window: limit("context_window"),

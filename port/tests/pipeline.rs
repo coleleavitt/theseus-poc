@@ -240,6 +240,22 @@ fn keeps_max_tokens_below_the_limit() {
 }
 
 #[test]
+fn lowers_max_tokens_over_the_model_limit() {
+    let steps = pre(
+        br#"{"model":"claude-haiku-4-5","max_tokens":100000,"temperature":0.5,"messages":[{"role":"user","content":"hi"}]}"#,
+        &sandbox(),
+    );
+    assert_eq!(
+        piece(&steps, "resolve_settings", "settings"),
+        r#"{"model":"claude-haiku-4-5","max_tokens":64000,"temperature":0.5}"#
+    );
+    assert_eq!(
+        piece(&steps, "upstream", "body"),
+        r#"{"model":"claude-haiku-4-5","max_tokens":64000,"messages":[{"role":"user","content":[{"type":"text","text":"hi"}]}],"temperature":0.5,"stream":true}"#
+    );
+}
+
+#[test]
 fn leaves_max_tokens_of_a_model_the_config_does_not_name() {
     let steps = pre(
         br#"{"model":"claude-x","max_tokens":100000,"messages":[{"role":"user","content":"hi"}]}"#,

@@ -72,7 +72,7 @@ pub fn pre(raw: &[u8], config: &Config) -> Vec<Step> {
     if let Err(problem) = validate::validate(&body) {
         return vec![verdict("validate", Some(problem))];
     }
-    let settings = settings::resolve(&body);
+    let settings = settings::resolve(&body, config);
     let prompt = prompt::build(&body);
     let system = wire::to_string(&prompt.system);
     let tools = wire::to_string(&prompt.tools);
