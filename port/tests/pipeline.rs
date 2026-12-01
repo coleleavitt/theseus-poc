@@ -255,6 +255,44 @@ fn lowers_max_tokens_over_the_model_limit() {
     );
 }
 
+/// The deployment config may write its limits as non-integer JSON numbers;
+/// the legacy service reads them as plain numbers.
+fn float_limits() -> Config {
+    serde_json::from_str(
+        r#"{"models":{"claude-haiku-4-5":{"max_output_tokens":64000.0,"context_window":200000.0}}}"#,
+    )
+    .unwrap()
+}
+
+#[test]
+fn lowers_max_tokens_to_a_limit_written_as_a_float() {
+    let steps = pre(
+        br#"{"model":"claude-haiku-4-5","max_tokens":100000,"messages":[{"role":"user","content":"hi"}]}"#,
+        &float_limits(),
+    );
+    assert_eq!(
+        piece(&steps, "resolve_settings", "settings"),
+        r#"{"model":"claude-haiku-4-5","max_tokens":64000}"#
+    );
+}
+
+#[test]
+fn rejects_a_prompt_over_a_context_window_written_as_a_float() {
+    let request = format!(
+        r#"{{"model":"claude-haiku-4-5","max_tokens":10,"messages":[{{"role":"user","content":"{}"}}]}}"#,
+        "a ".repeat(199_982)
+    );
+    let steps = pre(request.as_bytes(), &float_limits());
+    assert_eq!(
+        names(&steps),
+        ["validate", "resolve_settings", "build_prompt", "tokenize"]
+    );
+    assert_eq!(
+        piece(&steps, "tokenize", "verdict"),
+        r#"{"type":"error","error":{"type":"invalid_request_error","message":"prompt is too long: 200001 tokens > 200000 maximum"}}"#
+    );
+}
+
 #[test]
 fn leaves_max_tokens_of_a_model_the_config_does_not_name() {
     let steps = pre(
