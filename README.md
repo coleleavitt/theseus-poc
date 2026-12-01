@@ -63,7 +63,14 @@ Options: `--requests 80` per pass, `--workers 3` at once, `--auto-approve`
 show before a fix is verified), `--clean-passes 1`, `--max-attempts 2`.
 State lives in `var/` (gitignored); a killed run resumes where it stopped.
 
-To start over: check out the seeded commit `6148daa`, then `rm -rf var`.
+To start over with the current harness and the seeded port:
+
+```sh
+git switch -c rerun main
+git restore -s 6148daa -SW port legacy AGENTS.md parity
+git commit -m "reset to the seeded port"
+rm -rf var
+```
 
 ## The seeded port
 
