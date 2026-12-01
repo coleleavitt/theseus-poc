@@ -1,0 +1,32 @@
+[
+  {
+    "thread": "T01",
+    "root_cause": "wire::parse sorted every object's keys alphabetically after parsing, so any tool input_schema (or other nested object) whose keys were not already sorted was re-emitted in a different order than JSON.parse/JSON.stringify keep, giving same-length diffs in the tools piece and upstream body.",
+    "request": {
+      "model": "m",
+      "max_tokens": 10,
+      "messages": [
+        {
+          "role": "user",
+          "content": "hi"
+        }
+      ],
+      "tools": [
+        {
+          "name": "t",
+          "input_schema": {
+            "type": "object",
+            "properties": {
+              "b": {
+                "type": "string"
+              },
+              "a": {
+                "type": "number"
+              }
+            }
+          }
+        }
+      ]
+    }
+  }
+]
