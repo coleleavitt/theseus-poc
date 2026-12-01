@@ -43,6 +43,28 @@ fn rejects_a_budget_at_max_tokens() {
 }
 
 #[test]
+fn thinking_overrides_temperature_to_one() {
+    let steps = pre(
+        br#"{"model":"m","max_tokens":4096,"temperature":0.5,"thinking":{"type":"enabled","budget_tokens":2048},"messages":[{"role":"user","content":"hi"}]}"#,
+    );
+    assert_eq!(
+        piece(&steps, "resolve_settings", "settings"),
+        r#"{"model":"m","max_tokens":4096,"temperature":1,"thinking":{"type":"enabled","budget_tokens":2048}}"#
+    );
+}
+
+#[test]
+fn disabled_thinking_keeps_temperature() {
+    let steps = pre(
+        br#"{"model":"m","max_tokens":4096,"temperature":0.5,"thinking":{"type":"disabled"},"messages":[{"role":"user","content":"hi"}]}"#,
+    );
+    assert_eq!(
+        piece(&steps, "resolve_settings", "settings"),
+        r#"{"model":"m","max_tokens":4096,"temperature":0.5,"thinking":{"type":"disabled"}}"#
+    );
+}
+
+#[test]
 fn resolves_thinking_settings() {
     let steps = pre(
         br#"{"model":"m","max_tokens":2048,"thinking":{"type":"enabled","budget_tokens":1024},"messages":[{"role":"user","content":"hi"}]}"#,

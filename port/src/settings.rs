@@ -36,6 +36,7 @@ pub struct ToolChoice<'a> {
 
 /// The settings of a validated request.
 pub fn resolve(body: &Value) -> Settings<'_> {
+    let thinking_enabled = body.get("thinking").and_then(|t| t.get("type")).and_then(Value::as_str) == Some("enabled");
     let thinking = body.get("thinking").map(|t| {
         match integer(t.get("budget_tokens")).filter(|_| t.get("type").and_then(Value::as_str) == Some("enabled")) {
             Some(budget) => Thinking::Enabled {
@@ -47,7 +48,14 @@ pub fn resolve(body: &Value) -> Settings<'_> {
     Settings {
         model: body["model"].as_str().unwrap_or_default(),
         max_tokens: integer(body.get("max_tokens")).unwrap_or_default() as u64,
-        temperature: body.get("temperature").cloned(),
+        // Legacy overrides any client temperature with 1 when thinking is enabled.
+        temperature: body.get("temperature").map(|t| {
+            if thinking_enabled {
+                Value::from(1)
+            } else {
+                t.clone()
+            }
+        }),
         thinking,
         stop_sequences: body.get("stop_sequences"),
         tool_choice: body.get("tool_choice").map(|choice| {

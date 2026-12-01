@@ -1,0 +1,31 @@
+{
+  "key": "150f38f960",
+  "fingerprint": {
+    "key": "150f38f960",
+    "step": "resolve_settings",
+    "piece": "settings",
+    "piece_index": 1,
+    "pieces": 1,
+    "relation": "port_longer",
+    "legacy_len": 113,
+    "port_len": 115,
+    "first_diff_byte": 60,
+    "text": null
+  },
+  "root_cause": "Requests with thinking.type \"enabled\" and a temperature diverge because legacy resolveSettings overrides temperature to 1 while the port passed the client's temperature through unchanged (e.g. 0.5 is 2 bytes longer than 1).",
+  "request": {
+    "model": "claude-x",
+    "max_tokens": 4096,
+    "temperature": 0.5,
+    "thinking": {
+      "type": "enabled",
+      "budget_tokens": 2048
+    },
+    "messages": [
+      {
+        "role": "user",
+        "content": "hi"
+      }
+    ]
+  }
+}
