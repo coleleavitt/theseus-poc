@@ -3,6 +3,21 @@ use std::io::{self, Read};
 
 use serde_json::{Value, json};
 
+fn ascii_json(value: &Value) -> String {
+    let mut out = String::new();
+    for c in value.to_string().chars() {
+        if c.is_ascii() {
+            out.push(c);
+        } else {
+            let mut buf = [0u16; 2];
+            for unit in c.encode_utf16(&mut buf) {
+                out.push_str(&format!("\\u{:04x}", unit));
+            }
+        }
+    }
+    out
+}
+
 fn prepare(raw_request: &str) -> Value {
     let Ok(request) = serde_json::from_str::<Value>(raw_request) else {
         return json!({"parse": ["invalid JSON"]});
@@ -25,7 +40,7 @@ fn prepare(raw_request: &str) -> Value {
     json!({
         "parse": [parsed],
         "validate": ["ok"],
-        "build_prompt": [json!(text).to_string(), json!(schema).to_string()]
+        "build_prompt": [ascii_json(&json!(text)), ascii_json(&json!(schema))]
     })
 }
 

@@ -1,0 +1,7 @@
+{
+  "request": "{\"text\":\"🙂 é\",\"schema\":{\"k\":\"ü\"}}",
+  "model_response": {
+    "answer": "Synthetic reply",
+    "cache_creation_input_tokens": 1
+  }
+}
