@@ -26,6 +26,8 @@ pub struct Upstream<'a> {
     stop_sequences: Option<&'a Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     tool_choice: Option<&'a ToolChoice<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    service_tier: Option<&'a Value>,
     stream: bool,
 }
 
@@ -41,6 +43,7 @@ pub fn body<'a>(settings: &'a Settings<'a>, prompt: &'a Prompt<'a>) -> Upstream<
         thinking: settings.thinking.as_ref(),
         stop_sequences: settings.stop_sequences,
         tool_choice: settings.tool_choice.as_ref(),
+        service_tier: settings.service_tier,
         stream: true,
     }
 }
