@@ -17,6 +17,8 @@ pub struct Message {
     pub model: Option<Value>,
     pub stop_reason: Option<Value>,
     pub stop_sequence: Option<Value>,
+    /// `stop_details` as the model's message_start sent it, kept raw.
+    pub stop_details: Option<Value>,
     /// The usage object's properties; a usage that is not an object has none
     /// the gateway reads.
     pub usage: Map<String, Value>,
@@ -111,6 +113,7 @@ pub fn assemble(events: &[Event]) -> serde_json::Result<Message> {
                     model: field("model"),
                     stop_reason: field("stop_reason"),
                     stop_sequence: field("stop_sequence"),
+                    stop_details: field("stop_details"),
                     usage: properties(start.and_then(|m| m.get("usage"))),
                     content: Vec::new(),
                 };

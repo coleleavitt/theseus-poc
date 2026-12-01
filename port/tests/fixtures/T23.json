@@ -1,0 +1,45 @@
+[
+  {
+    "thread": "T23",
+    "root_cause": "Legacy 66aae1d writes stop_details (res.stop_details ?? null, as the model sent it) after stop_sequence in the non-streaming envelope, while the port's Envelope had no such field, so every non-streaming envelope came out shorter.",
+    "request": {
+      "model": "claude-sonnet-4-5",
+      "max_tokens": 100,
+      "messages": [
+        {
+          "role": "user",
+          "content": "hi"
+        }
+      ]
+    },
+    "reply": {
+      "id": "msg_1",
+      "type": "message",
+      "role": "assistant",
+      "model": "claude-sonnet-4-5",
+      "content": [
+        {
+          "type": "text",
+          "text": "ok"
+        }
+      ],
+      "stop_reason": "refusal",
+      "stop_sequence": null,
+      "stop_details": {
+        "type": "refusal",
+        "zeta": 1,
+        "alpha": {
+          "y": "é",
+          "b": [
+            true,
+            null
+          ]
+        }
+      },
+      "usage": {
+        "input_tokens": 3,
+        "output_tokens": 4
+      }
+    }
+  }
+]

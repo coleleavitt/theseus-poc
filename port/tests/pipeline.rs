@@ -627,6 +627,32 @@ fn tools_keep_the_request_key_order() {
 }
 
 #[test]
+fn envelope_copies_stop_details_after_stop_sequence() {
+    let steps = reply(&[(
+        "message_start",
+        r#"{"type":"message_start","message":{"id":"msg_1","model":"m","content":[],"stop_reason":null,"stop_sequence":null,"stop_details":{"type":"refusal","zeta":1,"alpha":{"y":"\u00e9","b":[true,null]}},"usage":{"input_tokens":3,"output_tokens":4}}}"#,
+    )]);
+    assert_eq!(
+        piece(&steps, "process_output", "envelope"),
+        "{\"id\":\"msg_1\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"m\",\"stop_reason\":null,\"stop_sequence\":null,\"stop_details\":{\"type\":\"refusal\",\"zeta\":1,\"alpha\":{\"y\":\"\u{e9}\",\"b\":[true,null]}}}"
+    );
+}
+
+#[test]
+fn envelope_writes_null_stop_details_when_missing_or_null() {
+    for start in [
+        r#"{"type":"message_start","message":{"id":"msg_1","model":"m","content":[]}}"#,
+        r#"{"type":"message_start","message":{"id":"msg_1","model":"m","content":[],"stop_details":null}}"#,
+    ] {
+        let steps = reply(&[("message_start", start)]);
+        assert_eq!(
+            piece(&steps, "process_output", "envelope"),
+            r#"{"id":"msg_1","type":"message","role":"assistant","model":"m","stop_sequence":null,"stop_details":null}"#
+        );
+    }
+}
+
+#[test]
 fn usage_sums_billable_input() {
     let steps = reply(&[(
         "message_start",
@@ -651,7 +677,7 @@ fn events_split_across_chunks_are_reassembled() {
     let steps = post(&chunks, false).unwrap();
     assert_eq!(
         piece(&steps, "process_output", "envelope"),
-        r#"{"id":"msg_01XYZabcdefghijklmnop","type":"message","role":"assistant","model":"claude-sonnet-4-5","stop_reason":"end_turn","stop_sequence":null}"#
+        r#"{"id":"msg_01XYZabcdefghijklmnop","type":"message","role":"assistant","model":"claude-sonnet-4-5","stop_reason":"end_turn","stop_sequence":null,"stop_details":null}"#
     );
     assert_eq!(piece(&steps, "process_output", "content[text]"), "{\"type\":\"text\",\"text\":\"H\u{e9}\"}");
     assert_eq!(

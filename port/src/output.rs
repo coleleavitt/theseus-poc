@@ -21,6 +21,7 @@ struct Envelope<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     stop_reason: Option<&'a Value>,
     stop_sequence: &'a Value,
+    stop_details: &'a Value,
 }
 
 /// `JSON.stringify` of an object literal: a property holding `undefined` is
@@ -87,6 +88,7 @@ pub fn message(message: &Message) -> Vec<Option<Piece>> {
         model: message.model.as_ref(),
         stop_reason: message.stop_reason.as_ref(),
         stop_sequence: message.stop_sequence.as_ref().unwrap_or(&Value::Null),
+        stop_details: message.stop_details.as_ref().unwrap_or(&Value::Null),
     };
     let mut pieces = vec![Some(Piece::new("envelope", wire::to_string(&envelope)))];
     pieces.extend(message.content.iter().map(|block| block.as_ref().map(block_piece)));
