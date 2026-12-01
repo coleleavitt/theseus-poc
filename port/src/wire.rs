@@ -20,6 +20,40 @@ pub(crate) fn write_with<T: Serialize + ?Sized, F: Formatter>(value: &T, formatt
     String::from_utf8(out).expect("serde_json writes UTF-8")
 }
 
+/// Parses JSON and orders every object's keys the way a JavaScript object
+/// enumerates them after `JSON.parse`: array-index keys (canonical integers
+/// below 2^32 - 1) first in ascending numeric order, then all other keys in
+/// insertion order (a duplicate key keeps its first position, last value wins).
+pub fn parse(raw: &[u8]) -> Result<serde_json::Value, serde_json::Error> {
+    let mut value = serde_json::from_slice(raw)?;
+    js_key_order(&mut value);
+    Ok(value)
+}
+
+fn array_index(key: &str) -> Option<u32> {
+    if key.is_empty() || (key.len() > 1 && key.starts_with('0')) || !key.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    key.parse::<u64>().ok().filter(|&n| n < u32::MAX as u64).map(|n| n as u32)
+}
+
+pub fn js_key_order(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::Array(items) => items.iter_mut().for_each(js_key_order),
+        serde_json::Value::Object(map) => {
+            let entries = std::mem::take(map);
+            let (mut indexed, named): (Vec<_>, Vec<_>) =
+                entries.into_iter().partition(|(k, _)| array_index(k).is_some());
+            indexed.sort_by_key(|(k, _)| array_index(k));
+            for (k, mut v) in indexed.into_iter().chain(named) {
+                js_key_order(&mut v);
+                map.insert(k, v);
+            }
+        }
+        _ => {}
+    }
+}
+
 /// The compact formatter, except for integral floats.
 pub(crate) struct JsFormatter;
 

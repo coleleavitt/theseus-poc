@@ -38,7 +38,7 @@ pub struct Step {
 
 /// The steps that run before the model call.
 pub fn pre(raw: &[u8]) -> Vec<Step> {
-    let body: Value = match serde_json::from_slice(raw) {
+    let body: Value = match wire::parse(raw) {
         Ok(body) => body,
         Err(_) => return vec![verdict(validate::error("body: invalid JSON"))],
     };
@@ -65,7 +65,7 @@ pub fn pre(raw: &[u8]) -> Vec<Step> {
 
 /// The steps that run on the model's reply.
 pub fn post(raw: &[u8]) -> Result<Vec<Step>, serde_json::Error> {
-    let response: Value = serde_json::from_slice(raw)?;
+    let response: Value = wire::parse(raw)?;
     Ok(vec![
         Step {
             step: "process_output",
