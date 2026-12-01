@@ -2,6 +2,8 @@
 
 Theseus compares a Python oracle and Rust port at four checkpoints. For each accepted request it calls the model callback once with the legacy prompt, then supplies the same response to both implementations. Replays use stored responses. The Python harness uses the standard library. The demo uses synthetic data.
 
+The same 50-request replay matched **9/50 (18%)** on `build-v1`, with three distinct mismatch clusters, and **50/50 (100%)** on `build-v2`. Both tags are included for reproduction.
+
 ## Run the verifier
 
 From the repository root, run:
