@@ -424,3 +424,26 @@ fn usage_sums_billable_input() {
     );
 }
 
+#[test]
+fn events_split_across_chunks_are_reassembled() {
+    let chunks: [&[u8]; 7] = [
+        b"event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_01XYZabcdefghijklmnop\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-sonnet-4-5\",",
+        b"\"content\":[],\"stop_reason\":null,\"stop_sequence\":null,\"usage\":{\"input_tokens\":10,\"output_tokens\":1}}}\n\nevent: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"H\xC3",
+        b"\xA9\"}}\n",
+        b"\nevent: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\nevent: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\",",
+        b"\"stop_sequence\":null},\"usage\":{\"output_tokens\":5}}\n",
+        b"\n",
+        b"event: message_stop\ndata: {\"type\":\"message_stop\"}",
+    ];
+    let steps = post(&chunks, false).unwrap();
+    assert_eq!(
+        piece(&steps, "process_output", "envelope"),
+        r#"{"id":"msg_01XYZabcdefghijklmnop","type":"message","role":"assistant","model":"claude-sonnet-4-5","stop_reason":"end_turn","stop_sequence":null}"#
+    );
+    assert_eq!(piece(&steps, "process_output", "content[text]"), "{\"type\":\"text\",\"text\":\"H\u{e9}\"}");
+    assert_eq!(
+        piece(&steps, "count_usage", "usage"),
+        r#"{"input_tokens":10,"output_tokens":5,"cache_creation_input_tokens":0,"cache_read_input_tokens":0}"#
+    );
+}
+

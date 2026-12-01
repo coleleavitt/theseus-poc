@@ -12,16 +12,25 @@ pub struct Event {
     pub data: Value,
 }
 
-/// The events of the stream: the model sends one event per network chunk.
-/// A chunk that does not parse as an event is skipped.
+/// The events of the stream: events end at a blank line, wherever the chunk
+/// boundaries fall. A streaming `TextDecoder` over the chunks yields the same
+/// text as decoding their concatenation (dropping one leading byte order
+/// mark, replacing invalid UTF-8), and splitting the whole text at each
+/// `\n\n` gives the same blocks as draining after every chunk. What is left
+/// after the last blank line is an event unless it is all whitespace. Data
+/// that is not JSON is an error, as the legacy service throws.
 pub fn parse(chunks: &[&[u8]]) -> serde_json::Result<Vec<Event>> {
+    let bytes = chunks.concat();
+    let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes);
+    let text = String::from_utf8_lossy(bytes);
     let mut events = Vec::new();
-    for chunk in chunks {
-        let text = String::from_utf8_lossy(chunk);
-        let block = text.strip_prefix('\u{FEFF}').unwrap_or(&text).trim_end_matches('\n');
-        if let Ok(event) = parse_event(block) {
-            events.extend(event);
-        }
+    let mut rest: &str = &text;
+    while let Some(end) = rest.find("\n\n") {
+        events.extend(parse_event(&rest[..end])?);
+        rest = &rest[end + 2..];
+    }
+    if !js::trim(rest).is_empty() {
+        events.extend(parse_event(rest)?);
     }
     Ok(events)
 }
