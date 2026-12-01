@@ -1,0 +1,78 @@
+# thesus
+
+A working proof of concept of the verification harness Anthropic described in
+[Migrating our Messages API to Rust](https://www.anthropic.com/research/migrating-api-to-rust)
+(2026-11-25), written in Bun/TypeScript. Claude is reached through
+[`@coleleavitt/anthropic-napi`](../../../RustProjects/active/anthropic/anthropic-napi)
+(the shared account store's Node-API binding): it hands out the OAuth bearer
+tokens, and keeps quota, 429 cooldowns and 401 refreshes in Rust.
+
+The question the harness answers: when a live system is ported, the tests
+pass, and real traffic still disagrees, how do you find and fix each
+disagreement **without reading customer data**?
+
+## The pieces
+
+| article | here |
+|---|---|
+| Python Messages API (production, the definition of correct) | `legacy/pipeline.ts`: a small gateway with five steps (validate, resolve_settings, build_prompt, then process_output and count_usage on the model reply) |
+| The Rust port | `port/`: a Rust crate, `port pre` / `port post` print each step's output. Its own tests pass from the start. |
+| Shadowing live traffic, model called once | `src/shadow.ts`: every request runs through both pipelines; the model (Claude Haiku, a real call through the napi token) runs once on the legacy prompt and its exact reply bytes are replayed through both output paths |
+| Step checkpoints, first difference | `src/compare.ts`: outputs are compared step by step, piece by piece; a request records only its first divergence |
+| Fingerprint, `Text: None` | `src/compare.ts`: step, piece label and index, byte length on each side, byte offset of the first difference, length relation, `text: null`. The key is a hash of step, piece and relation, so one bug gives one key across requests |
+| Triage every 10–30 minutes | `src/triage.ts`: clusters a pass by key, ranks by count, finds the stratum (feature flags every hit shares) |
+| Coordinator, Slack thread per fingerprint | `src/harness.ts` + `src/threads.ts`: a thread per novel key, with an append-only log in `var/threads/<key>.md` |
+| Inner loop: sandbox with a mocked model | `src/local_check.ts`: an agent-written request (and optional model reply) through both pipelines, every difference in full, plus the fingerprint production would record |
+| Worker agent | `src/agent.ts`: Claude Opus 5.5 with tools to read the code, edit only `port/`, run `local_check` on the baseline or current build, run tests, and submit |
+| Human gate at the seam | `src/review.ts`: the submission is re-checked by the harness (repro reproduces the target on the baseline build, matches on the new build, every regression fixture still matches, `cargo test` passes), a lint rejects shortcuts (the fix quotes literals from the repro, assertions removed, edits outside `port/`), then an engineer approves or rejects |
+| Outer loop: watch the new build | `src/harness.ts`: the next pass oversamples the fixed fingerprint's stratum. The thread closes when the stratum's requests get past that step without the key, and reopens if the key comes back |
+| Memory loop | `AGENTS.md`: the worker reads it every run. Review rejections become rules, each merged fix is recorded, and its repro becomes `port/tests/fixtures/<key>.json`, replayed by every later submission and by `bun test` |
+
+The traffic (`src/traffic.ts`) is a seeded mix of request shapes: chat, tool
+use, forced tool calls that carry emoji and accents, multi-turn tool history,
+extended thinking with and without a temperature, stop sequences, and invalid
+requests. It exists only in memory during a pass. Nothing about a request
+except its feature flags and its fingerprint is written to disk, and the worker
+never sees either the traffic or the records.
+
+## The seeded bugs
+
+The port was first written correct and fuzzed to full parity against the
+legacy pipeline (1,509 generated requests and replies, edge cases included).
+Then three porting mistakes of the kinds the article describes were put back
+in. The worker is told none of this; it gets one fingerprint at a time.
+
+1. `serde_json` without `preserve_order`: user JSON objects (tool schemas,
+   tool inputs) and `json!` bodies come out with sorted keys. Same length,
+   different bytes. It hits every request with tools and every validation
+   error.
+2. Tool-call inputs written as raw UTF-8. The legacy service escapes every
+   character outside printable ASCII in tool inputs as `\uXXXX` (the old
+   Python `json.dumps` behavior). The port piece is shorter. Every request
+   that reaches it already diverged on bug 1, so it is invisible until bug 1
+   is fixed.
+3. The temperature override with extended thinking: the legacy service forces
+   `temperature` to 1 when thinking is on; the port passes the client's value
+   through. Only the thinking + temperature stratum.
+
+## Run it
+
+```sh
+bun install                     # links @coleleavitt/anthropic-napi from the anthropic repo
+bun run shadow                  # one shadow pass, clusters, no workers
+bun run harness --auto-approve  # the whole loop until convergence (drop --auto-approve to review each PR yourself)
+bun run local-check repro.json [reply.json] [--build baseline|current|<id>]
+bun test tests/                 # every regression fixture still matches
+```
+
+Options: `--passes N` (8), `--requests N` per pass (40), `--seed N`,
+`--min-stratum N` (requests of the stratum that must get past the step before
+a fix counts as verified, 3), `--clean-passes N` (1), `--max-attempts N` (2).
+`THESUS_AGENT_MODEL` (default `claude-opus-5-5`) and `THESUS_TRAFFIC_MODEL`
+(default `claude-haiku-4-5`) pick the models. State lives in `var/`
+(records, threads, builds by content hash, worker transcripts); delete it to
+start over, and `git reset --hard <first commit>` to put the bugs back.
+
+Requests are shaped like Claude Code's (billing block, identity block,
+Claude Code betas and user agent), which OAuth tokens need for the Sonnet and
+Opus 5.5 models; see `src/claude.ts`.

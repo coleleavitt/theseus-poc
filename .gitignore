@@ -1,0 +1,6 @@
+node_modules
+port/target
+# shadow records, threads, builds and worker transcripts
+var
+.idea
+.DS_Store

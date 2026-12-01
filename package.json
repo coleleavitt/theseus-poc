@@ -1,0 +1,22 @@
+{
+  "name": "thesus",
+  "type": "module",
+  "private": true,
+  "devDependencies": {
+    "@types/bun": "latest"
+  },
+  "peerDependencies": {
+    "typescript": "^7"
+  },
+  "dependencies": {
+    "@coleleavitt/anthropic-napi": "file:/home/cole/RustProjects/active/anthropic/anthropic-napi"
+  },
+  "description": "Shadow-parity harness: fingerprint divergences between a legacy service and its Rust port, and let Claude workers reproduce and fix them",
+  "scripts": {
+    "harness": "bun run src/harness.ts",
+    "shadow": "bun run src/shadow_cli.ts",
+    "local-check": "bun run src/local_check.ts",
+    "test": "bun test tests/ && cd port && cargo test --release --quiet",
+    "typecheck": "tsc --noEmit"
+  }
+}
