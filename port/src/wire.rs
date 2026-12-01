@@ -17,6 +17,26 @@ pub fn to_string<T: Serialize + ?Sized>(value: &T) -> String {
     String::from_utf8(out).expect("serde_json writes UTF-8")
 }
 
+/// `to_string`, then every character outside printable ASCII (0x20-0x7E)
+/// that is not already escaped becomes a lowercase `\uXXXX` escape (astral
+/// characters as a UTF-16 surrogate pair), like the legacy `asciiJson`,
+/// which replaces code units U+007F..U+FFFF in `JSON.stringify` output.
+pub fn to_ascii_string<T: Serialize + ?Sized>(value: &T) -> String {
+    let json = to_string(value);
+    let mut out = String::with_capacity(json.len());
+    for c in json.chars() {
+        if (c as u32) < 0x7f {
+            out.push(c);
+        } else {
+            let mut units = [0u16; 2];
+            for unit in c.encode_utf16(&mut units) {
+                out.push_str(&format!("\\u{:04x}", unit));
+            }
+        }
+    }
+    out
+}
+
 /// A key JavaScript treats as an array index: the canonical decimal form of
 /// an integer in 0..2^32-1.
 fn array_index(key: &str) -> Option<u32> {

@@ -115,6 +115,22 @@ fn tool_use_output_keeps_id_and_name() {
     assert!(block.starts_with(r#"{"type":"tool_use","id":"toolu_1","name":"t","input":"#));
 }
 
+// Legacy asciiJson: tool_use input escapes U+007F and above as lowercase
+// \uXXXX (astral as surrogate pairs), keys included; id/name are not escaped.
+#[test]
+fn tool_use_input_is_ascii_escaped() {
+    let steps = post(
+        "{\"id\":\"msg_1\",\"model\":\"m\",\"content\":[{\"type\":\"text\",\"text\":\"caf\u{e9}\"},{\"type\":\"tool_use\",\"id\":\"t\",\"name\":\"n\u{e9}\",\"input\":{\"k\u{e9}\":\"Montr\u{e9}al\",\"x\":\"\u{7f}\u{1f600}\u{4e2d}\\n\"}}],\"usage\":{\"input_tokens\":1,\"output_tokens\":2}}"
+            .as_bytes(),
+    )
+    .unwrap();
+    assert_eq!(
+        piece(&steps, "process_output", "content[tool_use]"),
+        "{\"type\":\"tool_use\",\"id\":\"t\",\"name\":\"n\u{e9}\",\"input\":{\"k\\u00e9\":\"Montr\\u00e9al\",\"x\":\"\\u007f\\ud83d\\ude00\\u4e2d\\n\"}}"
+    );
+    assert_eq!(piece(&steps, "process_output", "content[text]"), "{\"type\":\"text\",\"text\":\"caf\u{e9}\"}");
+}
+
 #[test]
 fn usage_sums_billable_input() {
     let steps = post(

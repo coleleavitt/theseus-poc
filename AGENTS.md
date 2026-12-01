@@ -17,3 +17,4 @@ every merged fix is recorded under "Fixes so far".
 
 ## Fixes so far
 - `41cb418c28` (build_prompt / tools): serde_json without preserve_order stores objects in a BTreeMap, so the port wrote every object's keys sorted alphabetically (e.g. tool input_schema "properties" before "type"), while JSON.stringify keeps insertion order, with integer-like keys first in ascending numeric order.
+- `44f92214f8` (process_output / content[tool_use]): Legacy writes tool_use block input via asciiJson, escaping every UTF-16 code unit U+007F..U+FFFF as lowercase \uXXXX, while the port wrote raw UTF-8, so any tool input containing non-ASCII or DEL came out shorter in the port.
