@@ -1,15 +1,32 @@
 //! Request validation (`validate` in the legacy service).
 
-use serde_json::{Map, Value, json};
+use serde::Serialize;
+use serde_json::{Map, Value};
 
 const TOOL_CHOICE_TYPES: [&str; 4] = ["auto", "any", "none", "tool"];
 
 /// The error body for `message`.
 pub fn error(message: &str) -> String {
-    crate::wire::to_string(&json!({
-        "type": "error",
-        "error": { "type": "invalid_request_error", "message": message },
-    }))
+    // Structs keep the legacy key order (`json!` maps sort their keys).
+    #[derive(Serialize)]
+    struct Detail<'a> {
+        #[serde(rename = "type")]
+        kind: &'static str,
+        message: &'a str,
+    }
+    #[derive(Serialize)]
+    struct ErrorBody<'a> {
+        #[serde(rename = "type")]
+        kind: &'static str,
+        error: Detail<'a>,
+    }
+    crate::wire::to_string(&ErrorBody {
+        kind: "error",
+        error: Detail {
+            kind: "invalid_request_error",
+            message,
+        },
+    })
 }
 
 /// An integral number (`Number.isInteger`).

@@ -1,0 +1,26 @@
+{
+  "key": "7f61c7577c",
+  "fingerprint": {
+    "key": "7f61c7577c",
+    "step": "validate",
+    "piece": "verdict",
+    "piece_index": 1,
+    "pieces": 1,
+    "relation": "same_len",
+    "legacy_len": 116,
+    "port_len": 116,
+    "first_diff_byte": 2,
+    "text": null
+  },
+  "root_cause": "Every rejected request diverges because the port builds the error body with serde_json's json! macro, whose map (without preserve_order) sorts keys alphabetically ({\"error\":{\"message\",...,\"type\"},\"type\"}), while legacy JSON.stringify keeps insertion order ({\"type\":\"error\",\"error\":{\"type\",\"message\"}}): same length, first difference at byte 2.",
+  "request": {
+    "model": "m",
+    "max_tokens": 0,
+    "messages": [
+      {
+        "role": "user",
+        "content": "hi"
+      }
+    ]
+  }
+}

@@ -15,3 +15,4 @@ every merged fix is recorded under "Fixes so far".
 ## Rules learned from review
 
 ## Fixes so far
+- `7f61c7577c` (validate / verdict): Every rejected request diverges because the port builds the error body with serde_json's json! macro, whose map (without preserve_order) sorts keys alphabetically ({"error":{"message",...,"type"},"type"}), while legacy JSON.stringify keeps insertion order ({"type":"error","error":{"type","message"}}): same length, first difference at byte 2.
