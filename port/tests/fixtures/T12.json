@@ -1,0 +1,61 @@
+[
+  {
+    "thread": "T12",
+    "root_cause": "Tool_use blocks whose input holds characters at U+007F or above: legacy outputBlock writes input with asciiJson (lowercase \\uXXXX escapes, astral as surrogate pairs), while the port used plain wire::to_string and emitted raw UTF-8, so the piece came out shorter late in the text.",
+    "request": {
+      "model": "claude-3-5-sonnet",
+      "max_tokens": 100,
+      "messages": [
+        {
+          "role": "user",
+          "content": "weather?"
+        }
+      ],
+      "tools": [
+        {
+          "name": "get_weather",
+          "description": "Get weather",
+          "input_schema": {
+            "type": "object",
+            "properties": {
+              "city": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      ],
+      "tool_choice": {
+        "type": "tool",
+        "name": "get_weather"
+      }
+    },
+    "reply": {
+      "id": "msg_1",
+      "type": "message",
+      "role": "assistant",
+      "model": "claude-3-5-sonnet",
+      "content": [
+        {
+          "type": "text",
+          "text": "Checking."
+        },
+        {
+          "type": "tool_use",
+          "id": "toolu_1",
+          "name": "get_weather",
+          "input": {
+            "city": "Montréal",
+            "note": "中"
+          }
+        }
+      ],
+      "stop_reason": "tool_use",
+      "stop_sequence": null,
+      "usage": {
+        "input_tokens": 10,
+        "output_tokens": 5
+      }
+    }
+  }
+]

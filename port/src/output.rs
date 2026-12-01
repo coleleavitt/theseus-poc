@@ -67,7 +67,7 @@ fn block_piece(block: &Block) -> Piece {
                 r#"{{"type":"tool_use","id":{},"name":{},"input":{}}}"#,
                 spliced(&block.get("id")),
                 spliced(&block.get("name")),
-                wire::to_string(&block.get("input").to_json()),
+                wire::to_ascii_string(&block.get("input").to_json()),
             ),
         ),
         _ => Piece::new(
