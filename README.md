@@ -9,70 +9,193 @@ tokens, and keeps quota, 429 cooldowns and 401 refreshes in Rust.
 
 The question the harness answers: when a live system is ported, the tests
 pass, and real traffic still disagrees, how do you find and fix each
-disagreement **without reading customer data**?
+disagreement **without reading customer data**, while the old system keeps
+changing, and then move traffic over safely?
 
 ## The pieces
 
 | article | here |
 |---|---|
-| Python Messages API (production, the definition of correct) | `legacy/pipeline.ts`: a small gateway with five steps (validate, resolve_settings, build_prompt, then process_output and count_usage on the model reply) |
-| The Rust port | `port/`: a Rust crate, `port pre` / `port post` print each step's output. Its own tests pass from the start. |
-| Shadowing live traffic, model called once | `src/shadow.ts`: every request runs through both pipelines; the model (Claude Haiku, a real call through the napi token) runs once on the legacy prompt and its exact reply bytes are replayed through both output paths |
-| Step checkpoints, first difference | `src/compare.ts`: outputs are compared step by step, piece by piece; a request records only its first divergence |
-| Fingerprint, `Text: None` | `src/compare.ts`: step, piece label and index, byte length on each side, byte offset of the first difference, length relation, `text: null`. The key is a hash of step, piece and relation, so one bug gives one key across requests |
-| Triage every 10–30 minutes | `src/triage.ts`: clusters a pass by key, ranks by count, finds the stratum (feature flags every hit shares) |
-| Coordinator, Slack thread per fingerprint | `src/harness.ts` + `src/threads.ts`: a thread per novel key, with an append-only log in `var/threads/<key>.md` |
-| Inner loop: sandbox with a mocked model | `src/local_check.ts`: an agent-written request (and optional model reply) through both pipelines, every difference in full, plus the fingerprint production would record |
-| Worker agent | `src/agent.ts`: Claude Opus 5.5 with tools to read the code, edit only `port/`, run `local_check` on the baseline or current build, run tests, and submit |
-| Human gate at the seam | `src/review.ts`: the submission is re-checked by the harness (repro reproduces the target on the baseline build, matches on the new build, every regression fixture still matches, `cargo test` passes), a lint rejects shortcuts (the fix quotes literals from the repro, assertions removed, edits outside `port/`), then an engineer approves or rejects |
-| Outer loop: watch the new build | `src/harness.ts`: the next pass oversamples the fixed fingerprint's stratum. The thread closes when the stratum's requests get past that step without the key, and reopens if the key comes back |
-| Memory loop | `AGENTS.md`: the worker reads it every run. Review rejections become rules, each merged fix is recorded, and its repro becomes `port/tests/fixtures/<key>.json`, replayed by every later submission and by `bun test` |
+| The Python Messages API (production, the definition of correct) | `legacy/pipeline.ts`: a gateway with eight steps. Before the model: validate, resolve_settings (with per-model limits from a deployment config), build_prompt, tokenize (a token estimate and the context-window check), screen (safety screening of the customer's text, NFKC-folded), upstream (the exact body sent to the model). On the model's SSE stream: process_output (re-emitted events for streaming customers, the assembled message for the others) and count_usage. |
+| The Rust port | `port/`: `port pre --config <path>` and `port post [--stream]` (the stream's network chunks as length-prefixed frames). Its own `cargo test` passes from the first commit. |
+| Shadowing, the model called once | `src/shadow.ts`: each request runs through both pipelines with the production config. The model (Claude Haiku, a real streamed call) runs once, and its SSE bytes are replayed **in the chunks the network delivered** through every output path. |
+| Billing counted once | Only the serving side's usage goes to the ledger (`var/ledger.jsonl`); every pass checks that no request was billed twice. |
+| Checkpoints, first difference | `src/compare.ts`: step by step, piece by piece; a request records only its first divergence. |
+| The fingerprint, no text | step, piece, both lengths, first differing byte, `text: null`. The key is the article's: step, piece, first differing byte and length difference. |
+| A script, then a coordinating agent for new kinds of record | `src/triage.ts` clusters a pass by key; `src/coordinator.ts` (Claude Opus) gets only the keys it has not seen, and links each to a thread that owns that bug or opens a new one. One bug often leaves several keys. |
+| A Slack thread per bug, engineers steering | `src/channel.ts`: a thread per bug, logged in `var/threads/<id>.md`. With `--github owner/repo` each thread is also an issue and each fix a pull request; an engineer's comment on the issue reaches the worker that owns the thread at its next turn. Locally: `bun run say <thread> <message>`. |
+| Workers in their own sandboxes, in parallel | `src/workspace.ts`: each worker gets a git worktree of main and its own cargo cache; `--workers 3` run at once. |
+| Inner loop: local checks against a fake model | `src/local_check.ts`: an agent-written request (and reply) through both pipelines with the sandbox config; the fake model streams one SSE event per chunk unless the agent gives its own chunks. Every difference is shown in full, with the fingerprint production would record. |
+| Human review at the seam | `src/review.ts` re-checks every submission (the repro shows the problem on the worker's baseline and matches on its branch, every regression fixture and `cargo test` pass, the change only touches `port/` code, and lints catch shortcuts), then an engineer approves (`/approve` on the PR, or `bun run review <thread> approve`) or writes what is wrong. |
+| Outer loop: deployments with and without the fix | Each pass also runs control builds: for every merged fix, main as it was just before the merge. A thread closes when its keys are gone on the main build while the control still shows them on the same requests, and reopens (with the old fix's diff and the new evidence) when they stay. |
+| A local verifier not configured like production | `config/sandbox.json` versus `config/production.json` (workers cannot read the latter), and one-event-per-chunk fake streams versus real network chunks. |
+| The Python API kept changing | `scenario/releases.json`: product changes to the legacy service ship during the run (at a pass, or once the cutover reaches a share). |
+| A merge check on Python changes | `bun run drift-check [range]`: a commit that changes `legacy/` must change `port/` too or carry a `Port-Exemption:` trailer. Releases go through it. |
+| A daily read of merged changes | The coordinator reads every legacy change and opens a drift thread when the port must mirror it, often before traffic shows the difference. |
+| Bug or deliberate change | Workers can propose an exemption; once an engineer approves it, matching records count as `exempt`, not as mismatches (`parity/exemptions.json`). |
+| Memory loop | `AGENTS.md`, which every agent reads first. A review rejection becomes a note at once; once parity holds, the rules curator (`src/curate.ts`) groups the notes and comments into rules and lints (`parity/lints.json`), an engineer approves them like any change, and each new rule opens a sweep thread: a worker searches the port for the same mistake. Each fix's repro becomes `port/tests/fixtures/<thread>.json`. |
+| Moving the passengers over a few at a time | Once parity holds, the port serves 10%, then 50%, then 100% of traffic with the legacy service as its shadow. A divergence on traffic the port served rolls back to 0% at once. |
 
-The traffic (`src/traffic.ts`) is a seeded mix of request shapes: chat, tool
-use, forced tool calls that carry emoji and accents, multi-turn tool history,
-extended thinking with and without a temperature, stop sequences, and invalid
-requests. It exists only in memory during a pass. Nothing about a request
-except its feature flags and its fingerprint is written to disk, and the worker
-never sees either the traffic or the records.
+The traffic (`src/traffic.ts`) is a seeded mix: chat with and without system
+prompts, tool use, forced tool calls carrying emoji and accents, multi-turn
+tool history, extended thinking with and without a temperature, stop
+sequences, customers asking for more output than the model allows, pasted
+secrets, documents over the context window, clients that cut a string in the
+middle of an emoji (a lone surrogate), invalid requests, streaming and not.
+It exists only in memory during a pass. Nothing but feature flags and
+fingerprints is written to disk, and workers see neither.
 
-## The seeded bugs
-
-The port was first written correct and fuzzed to full parity against the
-legacy pipeline (1,509 generated requests and replies, edge cases included).
-Then three porting mistakes of the kinds the article describes were put back
-in. The worker is told none of this; it gets one fingerprint at a time.
-
-1. `serde_json` without `preserve_order`: user JSON objects (tool schemas,
-   tool inputs) and `json!` bodies come out with sorted keys. Same length,
-   different bytes. It hits every request with tools and every validation
-   error.
-2. Tool-call inputs written as raw UTF-8. The legacy service escapes every
-   character outside printable ASCII in tool inputs as `\uXXXX` (the old
-   Python `json.dumps` behavior). The port piece is shorter. Every request
-   that reaches it already diverged on bug 1, so it is invisible until bug 1
-   is fixed.
-3. The temperature override with extended thinking: the legacy service forces
-   `temperature` to 1 when thinking is on; the port passes the client's value
-   through. Only the thinking + temperature stratum.
-
-## Run it
+## Running it
 
 ```sh
-bun install                     # links @coleleavitt/anthropic-napi from the anthropic repo
-bun run shadow                  # one shadow pass, clusters, no workers
-bun run harness --auto-approve  # the whole loop until convergence (drop --auto-approve to review each PR yourself)
-bun run local-check repro.json [reply.json] [--build baseline|current|<id>]
-bun test tests/                 # every regression fixture still matches
+bun install                      # links ../../../RustProjects/active/anthropic/anthropic-napi
+bun run test                     # bun test (regression fixtures) + cargo test
+bun run shadow --seed 5000       # one shadow pass, no workers
+bun run harness --seed 5000      # the full loop on the local channel; review with `bun run review <thread> approve|<why>`
+bun run harness --github owner/repo --run <name>   # threads as issues, fixes as PRs into run/<name>
+bun run drift-check <range>      # the merge check on legacy changes
+bun run local-check <request.json> [reply.json] [--config <path>]
 ```
 
-Options: `--passes N` (8), `--requests N` per pass (40), `--seed N`,
-`--min-stratum N` (requests of the stratum that must get past the step before
-a fix counts as verified, 3), `--clean-passes N` (1), `--max-attempts N` (2).
-`THESUS_AGENT_MODEL` (default `claude-opus-5-5`) and `THESUS_TRAFFIC_MODEL`
-(default `claude-haiku-4-5`) pick the models. State lives in `var/`
-(records, threads, builds by content hash, worker transcripts); delete it to
-start over, and `git reset --hard <first commit>` to put the bugs back.
+Options: `--requests 80` per pass, `--workers 3` at once, `--auto-approve`
+(no human review), `--reviewers a,b` (whose GitHub comments count; default the
+`gh` user), `--no-cutover`, `--min-evidence 3` (requests the control build must
+show before a fix is verified), `--clean-passes 1`, `--max-attempts 2`.
+State lives in `var/` (gitignored); a killed run resumes where it stopped.
 
-Requests are shaped like Claude Code's (billing block, identity block,
-Claude Code betas and user agent), which OAuth tokens need for the Sonnet and
-Opus 5.5 models; see `src/claude.ts`.
+To start over: check out the seeded commit `6148daa`, then `rm -rf var`.
+
+## The seeded port
+
+`6148daa` is the port as an agent first wrote it for legacy v2, correct on a
+12,578-case fuzz, with eight porting mistakes put back and its tests weakened
+to pass (pieces compared as parsed JSON, the sandbox config, one SSE event per
+chunk). `cargo test` passes on it: 25 tests. On traffic it matched 8%.
+
+| # | mistake | shows on |
+|---|---|---|
+| 1 | objects re-sorted by key after parsing | tools, settings, every JSON piece |
+| 2 | tool_use input not ASCII-escaped | output, only once streaming works |
+| 3 | no temperature override with thinking | settings |
+| 4 | max_tokens never clamped to the model limit | settings |
+| 5 | config limits read only as integers | tokenize, **only with the production config** (`200000.0`) |
+| 6 | one SSE event per network chunk | every output step on real streams |
+| 7 | token runs counted in characters, not UTF-16 units | tokenize, only on astral characters |
+| 8 | lone surrogate escapes rejected as invalid JSON | validate |
+
+## Results: the GitHub run (seed 5000, human review)
+
+Run `gh-seed5000` on [coleleavitt/theseus-poc](https://github.com/coleleavitt/theseus-poc):
+issues #11 to #45 are its threads, PRs #19 to #46 its fixes, all into
+`run/gh-seed5000`. I reviewed every PR as the engineer, from the PR's diff and
+the harness's checks, and answered on GitHub. 40 passes of 60 requests
+(2,400 requests, 1,664 model calls to Claude Haiku 4.5), 3 Opus workers at a time.
+
+| passes | match | what happened |
+|---|---|---|
+| 1 | 8.3% | the coordinator opened 8 threads for 18 keys |
+| 2-3 | 10.0% | I rejected 3 PRs that had no test pinning the exact bytes; T02 and T03 merged after adding them. Release 1 (`service_tier`) shipped; the drift review opened a thread for it from the diff |
+| 4-5 | 20.0% | T01 closed as covered: its keys vanished on main while its first build still showed them. T09 ported `service_tier`; T10, a duplicate drift thread opened after a harness crash, closed as covered when I said so on the PR |
+| 6 | 61.7% | T04 fixed SSE events split across chunks. That exposed the tool_use escaping bug (T12), which no request could reach before |
+| 7-10 | 90.0% | T08 closed as covered by T04 (its worker reproduced and fixed the bug independently, then was told). I rejected T05 until the config half of its change had a test; that change also fixed the production-config bug, so T11 closed as covered |
+| 11-20 | 93.3% | T07 fixed the UTF-16 token count. T06 (lone surrogates) looped twice on a repro that lost its escape; my message on its issue showed the string form, and the next submission passed |
+| 21-31 | 100% | the curator turned my 7 review comments into 6 rules and a lint (PR #33); 6 sweeps followed, and one (T15) found a real divergence: config limits written as strings or null, which legacy converts with JavaScript `Number()` |
+| 32 | 100% | a second curation added a rule from my message to a sweep |
+| 33-34 | 100% | the port served 10%, then 50% of traffic, with legacy shadowing it |
+| 35-37 | 45.0% | release 2 (`stop_details` in the envelope) shipped at 50%: the port served 27 requests, 16 diverged, and the cutover rolled back to 0% in the same pass. The drift review opened T23 |
+| 38-40 | 100% | T23 merged and verified; the cutover resumed at 50%, went to 100%, and completed |
+
+Every seeded mistake was found and fixed, plus both legacy releases, plus one
+divergence that my own reference port had too (string limits in the config,
+which my fuzz never tried). 23 threads: 10 from fingerprints, 3 drift, 8
+sweeps, 2 curations. 12 PRs merged, 5 rejected and reworked, 4 threads closed
+as covered by another fix. The 10 workers whose fixes merged took 133 turns,
+19 minutes and 2.28M input tokens (88% cached); 22 workers ran in all.
+
+Checked outside the harness on the final port: my private fuzz, 37,588 cases
+over three seeds, 0 differences; `cargo test` 43 tests and the 17 regression
+fixtures pass; `bun run drift-check` over the run's 33 commits finds nothing;
+the billing ledger holds 1,605 requests, each billed once (1,515 served by
+legacy, 90 by the port).
+
+### What each part caught
+
+- **Fingerprints were enough.** No worker saw a request. They reproduced each
+  bug from step, piece, lengths and first differing byte, often in one
+  `local_check`.
+- **Linking keys to bugs matters.** The streaming bug left 25 keys, the
+  escaping bug 7, the `service_tier` release 12, at many different offsets. The
+  coordinator kept most of each set together, but split two bugs across two
+  threads each (key order by `tool_choice`, chunking by stream mode). Both
+  times the second thread closed as covered, once after a duplicate worker.
+- **Masking.** The escaping bug was invisible until the streaming fix landed:
+  every request it affects diverged earlier.
+- **The outer loop's controls.** Each pass ran main and, for every fix being
+  verified, main as it was just before that fix merged. "Gone on main, still
+  on the control, same requests" is what closed threads, including the four
+  closed as covered.
+- **The sandbox is not production.** Bug 5 never shows with `config/sandbox.json`.
+  Its worker diagnosed it from the fingerprint (a verdict 120 bytes long means a
+  7-digit total) without being able to reproduce it, because of two harness bugs
+  it reported. In the shakeout run the same bug took its worker 18 turns.
+- **Review taught the workers.** After my first three rejections, every later
+  fix arrived with byte-exact tests before I asked (T05's covered only half its
+  change, and I sent it back). Those rejections became the first curated rule.
+- **The cutover's rollback** turned a legacy release into one bad pass instead
+  of an incident: 16 requests, then all traffic back to legacy until the port
+  caught up.
+
+### Harness bugs the runs found
+
+Running the harness is how it got fixed. From the shakeout run (local channel,
+auto-approve, seed 4000; 11 passes to parity, then a full cutover with a
+rollback) and the GitHub run:
+
+- A fix that merged during a pass could look failed, since the pass's build
+  predated it. Fixes now count as deployed only when the pass's commit has them.
+- A fix's control was the worker's starting build, so fixes merged in between
+  got credit for each other. The control is now main just before the merge.
+- A worker whose thread another fix covered kept working; it is now told, with
+  the covering fixes' diffs, and `give_up` takes `covered_by`.
+- GitHub review bots on the repository (CodeRabbit, Sourcery, CodeAnt, Qodo,
+  and others) were read as engineer rejections. Only `--reviewers` count now.
+- A network timeout killed the run; `gh` calls retry, the GitHub mirror is not
+  fatal, and a run resumes from `var/`. Resuming after the crash replayed a
+  pass, so its requests were billed twice: the ledger check caught it at
+  once. A resumed run now drops a pass that never finished.
+- Once the port accepted lone surrogates, the real API rejected those requests,
+  and verification ignored failed requests, so that fix could never verify.
+  Steps compared before the model call now count.
+- `local_check` cached configs by path, so a worker's rewritten config went
+  stale on the legacy side; a config passed as an object lost `200000.0`.
+- Thread closes left PRs and curation issues open; rewording a rule opened its
+  sweep again; sweeps opened for rules about tests, where there is no port code
+  to sweep.
+
+## What is still missing
+
+- The coordinator is an agent for triage and drift review, but the loop itself
+  is a script.
+- Sweeps open for every new rule; the curator should say which rules are about
+  port code.
+- Traffic is synthetic and small (60 requests a pass); a real shadow would see
+  far more shapes, and rare bugs would need longer to verify.
+- Exemptions exist and are wired to review, but no run used one: every
+  divergence turned out to be a bug.
+- One machine, one Claude account store; no sandboxing beyond worktrees and the
+  workers' tool limits.
+
+## Runs on record
+
+- `runs/2026-12-01-v2-github-seed5000/`: the GitHub run (records, threads,
+  reviews, agent transcripts, pass history, ledger, console).
+- `runs/2026-12-01-v2-shakeout-seed4000/`: the local shakeout run.
+- The v1 harness (simpler legacy, two runs) is on branch `bun-shadow-parity-harness`.
+
+Assumptions and constants: the legacy service is TypeScript, as you asked
+(no Python anywhere), and copies Python's `json.dumps` escaping for tool
+inputs. Claude Code request shape version 2.1.332 (`THESUS_CC_VERSION`).
+Traffic model `claude-haiku-4-5`, workers and coordinator `claude-opus-5-5`
+with adaptive thinking (Opus rejects a forced `tool_choice`, so structured
+answers are asked for in the prompt). Cutover steps 10%, 50%, 100%; evidence
+threshold 3 requests; one clean pass to close.

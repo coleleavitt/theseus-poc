@@ -1,0 +1,14 @@
+{
+  "run": "shake1",
+  "legacy_reviewed": "1b758af",
+  "releases": [
+    "service_tier",
+    "stop_details"
+  ],
+  "cutover": {
+    "share": 100,
+    "resume": 1,
+    "done": true
+  },
+  "curated_comments": 0
+}

@@ -1,0 +1,14 @@
+{
+  "run": "gh-seed5000",
+  "legacy_reviewed": "f1a673b",
+  "releases": [
+    "service_tier",
+    "stop_details"
+  ],
+  "cutover": {
+    "share": 100,
+    "resume": 1,
+    "done": true
+  },
+  "curated_comments": 8
+}

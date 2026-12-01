@@ -1,0 +1,802 @@
+{
+  "T01": {
+    "id": "T01",
+    "status": "closed",
+    "keys": [
+      "b039d4c5de"
+    ],
+    "stratum": [
+      "tools",
+      "tool_choice"
+    ],
+    "opened_pass": 1,
+    "last_seen_pass": 2,
+    "hits": 15,
+    "attempts": 0,
+    "reopened": 0,
+    "clean_passes": 0,
+    "fixes": [],
+    "notes": [],
+    "kind": "fingerprint",
+    "title": "Tools prompt piece differs at byte 144 when tool_choice set",
+    "fingerprint": {
+      "key": "b039d4c5de",
+      "step": "build_prompt",
+      "piece": "tools",
+      "piece_index": 2,
+      "pieces": 3,
+      "relation": "same_len",
+      "legacy_len": 249,
+      "port_len": 249,
+      "first_diff_byte": 144,
+      "text": null
+    },
+    "first_build": "cfec88aa77",
+    "issue": 11,
+    "branch": "thesus/gh-seed5000/T01",
+    "pr": 21
+  },
+  "T02": {
+    "id": "T02",
+    "status": "closed",
+    "keys": [
+      "d88cfad09d"
+    ],
+    "stratum": [
+      "thinking",
+      "temperature"
+    ],
+    "opened_pass": 1,
+    "last_seen_pass": 2,
+    "hits": 14,
+    "attempts": 0,
+    "reopened": 0,
+    "clean_passes": 1,
+    "fixes": [
+      {
+        "commit": "2d35afb",
+        "title": "Force temperature 1 when extended thinking is enabled",
+        "root_cause": "Requests with thinking.type \"enabled\" and a temperature: legacy resolveSettings overrides temperature to 1, while the port copied the client's temperature verbatim (e.g. 0.7, 2 bytes longer).",
+        "fix_summary": "settings::resolve now sets temperature to 1 whenever thinking is enabled and a temperature was sent, otherwise passes it through; the upstream body inherits the fix since it reads from Settings. Added tests in port/tests/pipeline.rs that pin the exact legacy bytes with assert_eq!: thinking_overrides_temperature_to_one (settings and upstream body; fails on the old code) and disabled_thinking_keeps_temperature_bytes (settings piece, bytes confirmed against legacy).",
+        "diff": "diff --git a/port/src/settings.rs b/port/src/settings.rs\nindex 98785e8..52e7bb4 100644\n--- a/port/src/settings.rs\n+++ b/port/src/settings.rs\n@@ -50,7 +50,11 @@ pub fn resolve(body: &Value) -> Settings<'_> {\n     Settings {\n         model,\n         max_tokens,\n-        temperature: body.get(\"temperature\").cloned(),\n+        // The model only accepts temperature 1 with extended thinking; the\n+        // legacy service overrides any sent temperature rather than reject.\n+        temperature: body\n+            .get(\"temperature\")\n+            .map(|t| if thinking_enabled { Value::from(1) } else { t.clone() }),\n         thinking,\n         stop_sequences: body.get(\"stop_sequences\"),\n         tool_choice: body.get(\"tool_choice\").map(|choice| {",
+        "baseline": "cfec88aa77",
+        "build": "5a5cfc1022",
+        "pass": 3
+      }
+    ],
+    "notes": [],
+    "kind": "fingerprint",
+    "title": "Settings 2 bytes longer at byte 60 with thinking+temperature",
+    "fingerprint": {
+      "key": "d88cfad09d",
+      "step": "resolve_settings",
+      "piece": "settings",
+      "piece_index": 1,
+      "pieces": 1,
+      "relation": "port_longer",
+      "legacy_len": 113,
+      "port_len": 115,
+      "first_diff_byte": 60,
+      "text": null
+    },
+    "first_build": "cfec88aa77",
+    "issue": 12,
+    "branch": "thesus/gh-seed5000/T02"
+  },
+  "T03": {
+    "id": "T03",
+    "status": "closed",
+    "keys": [
+      "722b20c825",
+      "47d8cf0303",
+      "fc65dd4522",
+      "aa6d22f89a"
+    ],
+    "stratum": [
+      "tools"
+    ],
+    "opened_pass": 1,
+    "last_seen_pass": 2,
+    "hits": 30,
+    "attempts": 0,
+    "reopened": 0,
+    "clean_passes": 1,
+    "fixes": [
+      {
+        "commit": "e10985d",
+        "title": "Keep request key order when parsing JSON",
+        "root_cause": "wire::parse sorted every object's keys alphabetically, so any tool input_schema (or other object) whose keys were not already sorted was re-serialized in a different order than JSON.parse/JSON.stringify keep, giving same-length diffs in the tools piece.",
+        "fix_summary": "Removed the key-sorting canonicalization in wire::parse; serde_json with preserve_order already keeps insertion order like JSON.parse, and wire::to_string still applies JS integer-key-first ordering. Covers SSE events and tool_use partial_json too, which share wire::parse. Added tests/pipeline.rs::tools_keep_the_request_key_order pinning the exact legacy bytes of the tools piece, the token estimate and the upstream body with assert_eq! (fails on the old code).",
+        "diff": "diff --git a/port/src/wire.rs b/port/src/wire.rs\nindex c4bbd27..7a62b5e 100644\n--- a/port/src/wire.rs\n+++ b/port/src/wire.rs\n@@ -16,20 +16,9 @@ pub fn parse(text: &[u8]) -> serde_json::Result<Value> {\n     de.disable_recursion_limit();\n     let value = Value::deserialize(&mut de)?;\n     de.end()?;\n-    Ok(canonical(value))\n-}\n-\n-/// Objects with their keys sorted, so that equal JSON always prints the same.\n-fn canonical(value: Value) -> Value {\n-    match value {\n-        Value::Object(map) => {\n-            let mut entries: Vec<(String, Value)> = map.into_iter().map(|(k, v)| (k, canonical(v))).collect();\n-            entries.sort_by(|a, b| a.0.cmp(&b.0));\n-            Value::Object(entries.into_iter().collect())\n-        }\n-        Value::Array(items) => Value::Array(items.into_iter().map(canonical).collect()),\n-        other => other,\n-    }\n+    // Objects keep the key order of the text, as JSON.parse does; a repeated\n+    // key keeps its first position and takes the last value.\n+    Ok(value)\n }\n \n /// Compact JSON as `JSON.stringify` writes it (encoded, see",
+        "baseline": "5a5cfc1022",
+        "build": "c2b433e7b7",
+        "pass": 3
+      }
+    ],
+    "notes": [],
+    "kind": "fingerprint",
+    "title": "Tools prompt piece differs at same length (byte ~84)",
+    "fingerprint": {
+      "key": "722b20c825",
+      "step": "build_prompt",
+      "piece": "tools",
+      "piece_index": 2,
+      "pieces": 3,
+      "relation": "same_len",
+      "legacy_len": 491,
+      "port_len": 491,
+      "first_diff_byte": 84,
+      "text": null
+    },
+    "first_build": "cfec88aa77",
+    "issue": 13,
+    "branch": "thesus/gh-seed5000/T03"
+  },
+  "T04": {
+    "id": "T04",
+    "status": "closed",
+    "keys": [
+      "b3df83a020",
+      "4800bfaaae"
+    ],
+    "stratum": [],
+    "opened_pass": 1,
+    "last_seen_pass": 5,
+    "hits": 66,
+    "attempts": 0,
+    "reopened": 0,
+    "clean_passes": 1,
+    "fixes": [
+      {
+        "commit": "72918b4",
+        "title": "Buffer SSE events across network chunks",
+        "root_cause": "When an SSE event is split across network chunks (e.g. message_start cut mid-JSON), the port parsed each chunk as its own event and silently skipped the halves, losing id/model/stop_reason from the envelope, while legacy parseStream buffers the decoded text and splits events at blank lines wherever the chunk boundaries fall.",
+        "fix_summary": "sse::parse now matches legacy parseStream: it decodes the concatenated chunks as a streaming TextDecoder would (one leading BOM dropped, invalid UTF-8 replaced, multi-byte characters split across chunks kept whole), splits the text at each \"\\n\\n\", and parses what is left as an event unless js::trim says it is all whitespace. Data that is not JSON now returns an error, the way legacy JSON.parse throws, instead of being skipped. Added a test that pins the exact legacy bytes of the envelope, the text block and usage for a stream with events and a UTF-8 character split across chunks.",
+        "diff": "diff --git a/port/src/sse.rs b/port/src/sse.rs\nindex 178049f..680c115 100644\n--- a/port/src/sse.rs\n+++ b/port/src/sse.rs\n@@ -12,16 +12,25 @@ pub struct Event {\n     pub data: Value,\n }\n \n-/// The events of the stream: the model sends one event per network chunk.\n-/// A chunk that does not parse as an event is skipped.\n+/// The events of the stream: events end at a blank line, wherever the chunk\n+/// boundaries fall. A streaming `TextDecoder` over the chunks yields the same\n+/// text as decoding their concatenation (dropping one leading byte order\n+/// mark, replacing invalid UTF-8), and splitting the whole text at each\n+/// `\\n\\n` gives the same blocks as draining after every chunk. What is left\n+/// after the last blank line is an event unless it is all whitespace. Data\n+/// that is not JSON is an error, as the legacy service throws.\n pub fn parse(chunks: &[&[u8]]) -> serde_json::Result<Vec<Event>> {\n+    let bytes = chunks.concat();\n+    let bytes = bytes.strip_prefix(b\"\\xEF\\xBB\\xBF\").unwrap_or(&bytes);\n+    let text = String::from_utf8_lossy(bytes);\n     let mut events = Vec::new();\n-    for chunk in chunks {\n-        let text = String::from_utf8_lossy(chunk);\n-        let block = text.strip_prefix('\\u{FEFF}').unwrap_or(&text).trim_end_matches('\\n');\n-        if let Ok(event) = parse_event(block) {\n-            events.extend(event);\n-        }\n+    let mut rest: &str = &text;\n+    while let Some(end) = rest.find(\"\\n\\n\") {\n+        events.extend(parse_event(&rest[..end])?);\n+        rest = &rest[end + 2..];\n+    }\n+    if !js::trim(rest).is_empty() {\n+        events.extend(parse_event(rest)?);\n     }\n     Ok(events)\n }",
+        "baseline": "fa0a7b567b",
+        "build": "424ea4f720",
+        "pass": 5
+      }
+    ],
+    "notes": [],
+    "kind": "fingerprint",
+    "title": "Output envelope truncated to 58 bytes (diff at byte 2)",
+    "fingerprint": {
+      "key": "b3df83a020",
+      "step": "process_output",
+      "piece": "envelope",
+      "piece_index": 1,
+      "pieces": 2,
+      "relation": "port_shorter",
+      "legacy_len": 155,
+      "port_len": 58,
+      "first_diff_byte": 2,
+      "text": null
+    },
+    "first_build": "cfec88aa77",
+    "issue": 14,
+    "branch": "thesus/gh-seed5000/T04"
+  },
+  "T05": {
+    "id": "T05",
+    "status": "closed",
+    "keys": [
+      "4514619385",
+      "747aeeef51",
+      "01966a9c05",
+      "fd20d1a9dd",
+      "96be446a76"
+    ],
+    "stratum": [
+      "over_limit"
+    ],
+    "opened_pass": 1,
+    "last_seen_pass": 9,
+    "hits": 71,
+    "attempts": 0,
+    "reopened": 0,
+    "clean_passes": 1,
+    "fixes": [
+      {
+        "commit": "8badac2",
+        "title": "Lower max_tokens to the model's max_output_tokens",
+        "root_cause": "Requests whose max_tokens exceeds the configured model's max_output_tokens: legacy resolveSettings clamps with Math.min(body.max_tokens, limit), while the port never consulted the config and copied max_tokens verbatim (diff at byte 41, the first digit of max_tokens).",
+        "fix_summary": "settings::resolve now takes the Config and clamps max_tokens to the model's max_output_tokens when the config names one (upstream inherits the value). Config limits are read with as_f64 instead of as_u64, so limits written as floats (64000.0, 200000.0) are honored as the legacy's plain numbers are. Tests: pinned settings and upstream bytes for an over-limit request with assert_eq!, and with a Config whose limits are written as 64000.0 and 200000.0, pinned the exact settings bytes for an over-limit request and the exact tokenize verdict for a prompt over the 200000.0 window. Both float tests fail on as_u64, which returns None for 64000.0.",
+        "diff": "diff --git a/port/src/config.rs b/port/src/config.rs\nindex 6ab7497..e352afa 100644\n--- a/port/src/config.rs\n+++ b/port/src/config.rs\n@@ -21,7 +21,7 @@ impl Config {\n     /// The limits of `model`, if the config names it.\n     pub fn model(&self, model: &str) -> Option<ModelConfig> {\n         let entry = self.models.get(model)?;\n-        let limit = |name: &str| entry.get(name).and_then(Value::as_u64).map(|n| n as f64);\n+        let limit = |name: &str| entry.get(name).and_then(Value::as_f64);\n         Some(ModelConfig {\n             max_output_tokens: limit(\"max_output_tokens\"),\n             context_window: limit(\"context_window\"),\ndiff --git a/port/src/lib.rs b/port/src/lib.rs\nindex efb573e..fb8bc74 100644\n--- a/port/src/lib.rs\n+++ b/port/src/lib.rs\n@@ -72,7 +72,7 @@ pub fn pre(raw: &[u8], config: &Config) -> Vec<Step> {\n     if let Err(problem) = validate::validate(&body) {\n         return vec![verdict(\"validate\", Some(problem))];\n     }\n-    let settings = settings::resolve(&body);\n+    let settings = settings::resolve(&body, config);\n     let prompt = prompt::build(&body);\n     let system = wire::to_string(&prompt.system);\n     let tools = wire::to_string(&prompt.tools);\ndiff --git a/port/src/settings.rs b/port/src/settings.rs\nindex 1f56cb2..d7259b7 100644\n--- a/port/src/settings.rs\n+++ b/port/src/settings.rs\n@@ -3,6 +3,7 @@\n use serde::Serialize;\n use serde_json::Value;\n \n+use crate::config::Config;\n use crate::validate::integer;\n \n #[derive(Debug, Serialize)]\n@@ -39,9 +40,15 @@ pub struct ToolChoice<'a> {\n }\n \n /// The settings of a validated request.\n-pub fn resolve(body: &Value) -> Settings<'_> {\n+pub fn resolve<'a>(body: &'a Value, config: &Config) -> Settings<'a> {\n     let model = body[\"model\"].as_str().unwrap_or_default();\n     let max_tokens = integer(body.get(\"max_tokens\")).unwrap_or_default();\n+    // Clients may ask for more output than the model allows; the legacy\n+    // service lowers it to the model's limit rather than reject the request.\n+    let max_tokens = match config.model(model).and_then(|m| m.max_output_tokens) {\n+        Some(limit) => max_tokens.min(limit),\n+        None => max_tokens,\n+    };\n     let thinking_enabled = body.get(\"thinking\").and_then(|t| t.get(\"type\")).and_then(Value::as_str) == Some(\"enabled\");\n     let thinking = body\n         .get(\"thinking\")",
+        "baseline": "2dc54da8ea",
+        "build": "d23e63b084",
+        "pass": 9
+      }
+    ],
+    "notes": [],
+    "kind": "fingerprint",
+    "title": "Settings value differs at byte ~41 for over_limit requests",
+    "fingerprint": {
+      "key": "4514619385",
+      "step": "resolve_settings",
+      "piece": "settings",
+      "piece_index": 1,
+      "pieces": 1,
+      "relation": "port_longer",
+      "legacy_len": 72,
+      "port_len": 73,
+      "first_diff_byte": 41,
+      "text": null
+    },
+    "first_build": "cfec88aa77",
+    "issue": 15,
+    "branch": "thesus/gh-seed5000/T05"
+  },
+  "T06": {
+    "id": "T06",
+    "status": "closed",
+    "keys": [
+      "5e2d908114",
+      "2216c643cb"
+    ],
+    "stratum": [
+      "lone_surrogate"
+    ],
+    "opened_pass": 1,
+    "last_seen_pass": 20,
+    "hits": 96,
+    "attempts": 1,
+    "reopened": 0,
+    "clean_passes": 1,
+    "fixes": [
+      {
+        "commit": "934036d",
+        "title": "Accept lone surrogate escapes in JSON parsing",
+        "root_cause": "Requests whose strings hold a lone surrogate escape like \\ud800: legacy JSON.parse accepts them, while serde_json rejects them, so the port answered \"body: invalid JSON\" (88 B) where legacy said \"ok\" (2 B).",
+        "fix_summary": "wire::parse now pre-rewrites every JSON string literal into the port's surrogate encoding before serde_json sees it: lone high/low surrogate escapes become MARK+plane-16 code chars, a real U+10FFFF (raw or as an escaped pair) is doubled, valid pairs and all other bytes are copied unchanged (so invalid JSON/UTF-8 still fails). This covers both request parsing and SSE data/tool-input parsing, which share wire::parse. Added tests pinning exact legacy bytes (verdict, estimate, upstream body, and a mixed pair/lone/escaped-backslash messages piece).",
+        "diff": "diff --git a/port/src/wire.rs b/port/src/wire.rs\nindex 7a62b5e..5e39acc 100644\n--- a/port/src/wire.rs\n+++ b/port/src/wire.rs\n@@ -12,7 +12,11 @@ use crate::{js, surrogates};\n /// `JSON.parse` of UTF-8 text: no limit on nesting depth, numbers as\n /// doubles (an integer beyond 2^53 rounds, `1e400` is Infinity).\n pub fn parse(text: &[u8]) -> serde_json::Result<Value> {\n-    let mut de = serde_json::Deserializer::from_slice(text);\n+    // JSON.parse accepts lone surrogate escapes (`\"\\ud800\"`), which serde_json\n+    // rejects; every string is rewritten into the port's encoding first (see\n+    // [`surrogates`]), so the parsed strings come out encoded.\n+    let text = encode_strings(text);\n+    let mut de = serde_json::Deserializer::from_slice(&text);\n     de.disable_recursion_limit();\n     let value = Value::deserialize(&mut de)?;\n     de.end()?;\n@@ -21,6 +25,98 @@ pub fn parse(text: &[u8]) -> serde_json::Result<Value> {\n     Ok(value)\n }\n \n+/// The four hex digits at `at`, as a code unit.\n+fn hex4(text: &[u8], at: usize) -> Option<u16> {\n+    let digits = text.get(at..at + 4)?;\n+    if !digits.iter().all(u8::is_ascii_hexdigit) {\n+        return None;\n+    }\n+    u16::from_str_radix(std::str::from_utf8(digits).ok()?, 16).ok()\n+}\n+\n+/// The `\\uXXXX` escape at `at` (pointing at the backslash), as a code unit.\n+fn unit_escape(text: &[u8], at: usize) -> Option<u16> {\n+    if text.get(at) == Some(&b'\\\\') && text.get(at + 1) == Some(&b'u') {\n+        hex4(text, at + 2)\n+    } else {\n+        None\n+    }\n+}\n+\n+/// JSON text with, inside every string literal, each lone surrogate escape\n+/// and each [`surrogates::MARK`] (raw or as an escaped pair) written as raw\n+/// text in the port's encoding. Everything else is copied unchanged, so text\n+/// that is not valid JSON or UTF-8 still fails to parse.\n+fn encode_strings(text: &[u8]) -> std::borrow::Cow<'_, [u8]> {\n+    let mark = surrogates::MARK.to_string();\n+    if !text.windows(2).any(|w| w == b\"\\\\u\") && !text.windows(4).any(|w| w == mark.as_bytes()) {\n+        return std::borrow::Cow::Borrowed(text);\n+    }\n+    let mut out = Vec::with_capacity(text.len() + 8);\n+    let mut in_string = false;\n+    let mut i = 0;\n+    while i < text.len() {\n+        let b = text[i];\n+        if !in_string {\n+            if b == b'\"' {\n+                in_string = true;\n+            }\n+            out.push(b);\n+            i += 1;\n+            continue;\n+        }\n+        match b {\n+            b'\"' => {\n+                in_string = false;\n+                out.push(b);\n+                i += 1;\n+            }\n+            b'\\\\' => match unit_escape(text, i) {\n+                Some(unit) if (0xD800..0xDC00).contains(&unit) => {\n+                    match unit_escape(text, i + 6).filter(|low| (0xDC00..0xE000).contains(low)) {\n+                        Some(low) => {\n+                            let c = 0x10000 + ((u32::from(unit) - 0xD800) << 10) + (u32::from(low) - 0xDC00);\n+                            if c == u32::from(surrogates::MARK) {\n+                                out.extend_from_slice(mark.repeat(2).as_bytes());\n+                            } else {\n+                                out.extend_from_slice(&text[i..i + 12]);\n+                            }\n+                            i += 12;\n+                        }\n+                        None => {\n+                            out.extend_from_slice(surrogates::unit_string(unit).as_bytes());\n+                            i += 6;\n+                        }\n+                    }\n+                }\n+                Some(unit) if (0xDC00..0xE000).contains(&unit) => {\n+                    out.extend_from_slice(surrogates::unit_string(unit).as_bytes());\n+                    i += 6;\n+                }\n+                Some(_) => {\n+                    out.extend_from_slice(&text[i..i + 6]);\n+                    i += 6;\n+                }\n+                None => {\n+                    // Any other escape: copy the backslash and the byte after it.\n+                    let end = (i + 2).min(text.len());\n+                    out.extend_from_slice(&text[i..end]);\n+                    i = end;\n+                }\n+            },\n+            _ if text[i..].starts_with(mark.as_bytes()) => {\n+                out.extend_from_slice(mark.repeat(2).as_bytes());\n+                i += mark.len();\n+            }\n+            _ => {\n+                out.push(b);\n+                i += 1;\n+            }\n+        }\n+    }\n+    std::borrow::Cow::Owned(out)\n+}\n+\n /// Compact JSON as `JSON.stringify` writes it (encoded, see\n /// [`surrogates`]): numbers as JavaScript writes doubles (`1.0` becomes `1`,\n /// `-0` becomes `0`, `1e21` becomes `1e+21`, Infinity becomes null), lone",
+        "baseline": "e76920b31f",
+        "build": "45cdc6bdaa",
+        "pass": 20
+      }
+    ],
+    "notes": [
+      "engineer: Your repro_request keeps arriving as an object, and inside an object the \\ud800 escape becomes U+FFFD before the harness sees it, so the baseline has nothing to show. Pass repro_request as a JSON **string** holding the raw request text, with the escape written out inside it, for example:\\n\\n\\n\\nCheck it with local_check first, again passing request as a string.",
+      "engineer: My last comment lost its example. Pass repro_request as a JSON string like this, and call local_check the same way first:\n\n```\n\"repro_request\": \"{\\\"model\\\":\\\"claude-x\\\",\\\"max_tokens\\\":100,\\\"messages\\\":[{\\\"role\\\":\\\"user\\\",\\\"content\\\":\\\"x\\\\ud800 y\\\"}]}\"\n```"
+    ],
+    "kind": "fingerprint",
+    "title": "Validate verdict differs for lone surrogate input",
+    "fingerprint": {
+      "key": "5e2d908114",
+      "step": "validate",
+      "piece": "verdict",
+      "piece_index": 1,
+      "pieces": 1,
+      "relation": "port_longer",
+      "legacy_len": 2,
+      "port_len": 88,
+      "first_diff_byte": 0,
+      "text": null
+    },
+    "first_build": "cfec88aa77",
+    "issue": 16,
+    "branch": "thesus/gh-seed5000/T06"
+  },
+  "T07": {
+    "id": "T07",
+    "status": "closed",
+    "keys": [
+      "f89d7b1e49",
+      "70848a450a"
+    ],
+    "stratum": [],
+    "opened_pass": 1,
+    "last_seen_pass": 12,
+    "hits": 17,
+    "attempts": 0,
+    "reopened": 0,
+    "clean_passes": 1,
+    "fixes": [
+      {
+        "commit": "b46236c",
+        "title": "Count token runs in UTF-16 code units",
+        "root_cause": "Prompts holding characters outside the BMP (emoji, math letters/digits): legacy estimateTokens uses run[0].length, which counts UTF-16 code units (2 per astral char), while the port counted one per char, giving lower estimates at the same length.",
+        "fix_summary": "tokenize::tokens now adds c.len_utf16() per character to the current run instead of 1, so run lengths match JavaScript string length. Added a test that pins the exact legacy estimate bytes for a prompt with astral emoji, letters and digits. Sweep: screen.rs already matches on UTF-16 units, and the only other length check (the tool name in validate) is limited to ASCII.",
+        "diff": "diff --git a/port/src/tokenize.rs b/port/src/tokenize.rs\nindex bfe3ff5..77a25ac 100644\n--- a/port/src/tokenize.rs\n+++ b/port/src/tokenize.rs\n@@ -56,17 +56,20 @@ fn run_of(c: char) -> Option<Run> {\n }\n \n /// Runs of letters, of numbers and of other non-space characters; one token\n-/// per started four characters of each run.\n+/// per started four UTF-16 code units of each run.\n fn tokens(text: &str) -> u64 {\n     let mut total = 0;\n     let mut current: Option<(Run, usize)> = None;\n     for c in surrogates::decode(text).chars() {\n         let run = run_of(c);\n+        // JavaScript string lengths count UTF-16 code units, so a character\n+        // outside the Basic Multilingual Plane counts twice.\n+        let width = c.len_utf16();\n         match &mut current {\n-            Some((kind, units)) if Some(*kind) == run => *units += 1,\n+            Some((kind, units)) if Some(*kind) == run => *units += width,\n             _ => {\n                 total += current.map_or(0, |(_, units)| units.div_ceil(4) as u64);\n-                current = run.map(|kind| (kind, 1));\n+                current = run.map(|kind| (kind, width));\n             }\n         }\n     }",
+        "baseline": "d23e63b084",
+        "build": "e76920b31f",
+        "pass": 12
+      }
+    ],
+    "notes": [],
+    "kind": "fingerprint",
+    "title": "Token estimate differs at byte 34 at same length",
+    "fingerprint": {
+      "key": "f89d7b1e49",
+      "step": "tokenize",
+      "piece": "estimate",
+      "piece_index": 1,
+      "pieces": 2,
+      "relation": "same_len",
+      "legacy_len": 47,
+      "port_len": 47,
+      "first_diff_byte": 34,
+      "text": null
+    },
+    "first_build": "cfec88aa77",
+    "issue": 17,
+    "branch": "thesus/gh-seed5000/T07"
+  },
+  "T08": {
+    "id": "T08",
+    "status": "closed",
+    "keys": [
+      "505776ae54",
+      "8c051d77b9",
+      "b54ae00304",
+      "2158f23872",
+      "97aa8a0013",
+      "930adc3aa1",
+      "1783cfddf1",
+      "b147fecf54",
+      "81ed5270ef",
+      "170b452ec4",
+      "8c9161586b",
+      "3ca6c20804",
+      "ed02c64e56",
+      "1a484a9814",
+      "59524eff06",
+      "058dd2f454",
+      "c2a8ba608e",
+      "76e75826aa",
+      "bf2dcb6b9f",
+      "68a1278f9c",
+      "742045f15d",
+      "39da7e2b47",
+      "34e1043eab"
+    ],
+    "stratum": [
+      "stream"
+    ],
+    "opened_pass": 1,
+    "last_seen_pass": 5,
+    "hits": 48,
+    "attempts": 0,
+    "reopened": 0,
+    "clean_passes": 0,
+    "fixes": [],
+    "notes": [],
+    "kind": "fingerprint",
+    "title": "Streaming message_start event wrong or missing",
+    "fingerprint": {
+      "key": "505776ae54",
+      "step": "process_output",
+      "piece": "event[message_start]",
+      "piece_index": 1,
+      "pieces": 8,
+      "relation": "label_mismatch",
+      "legacy_len": 544,
+      "port_len": 138,
+      "first_diff_byte": 7,
+      "text": null
+    },
+    "first_build": "cfec88aa77",
+    "issue": 18,
+    "branch": "thesus/gh-seed5000/T08",
+    "covered_by": "T04"
+  },
+  "T09": {
+    "id": "T09",
+    "status": "closed",
+    "keys": [
+      "5ece872d02",
+      "9000b47c6a",
+      "6de46990e9",
+      "a6c10972c3",
+      "50c3b8cddc",
+      "2025afd2a7",
+      "0be18c73bb",
+      "6b92128f4b",
+      "312e274bbe",
+      "7360babc64",
+      "9d5e0f2b99",
+      "e879e0f4d7"
+    ],
+    "stratum": [],
+    "opened_pass": 3,
+    "last_seen_pass": 4,
+    "hits": 22,
+    "attempts": 0,
+    "reopened": 0,
+    "clean_passes": 1,
+    "fixes": [
+      {
+        "commit": "5e2d28c",
+        "title": "Accept service_tier and forward it upstream",
+        "root_cause": "Legacy now validates an optional service_tier (\"auto\"/\"standard_only\") after stream and before tool_choice, and copies it into settings (after tool_choice, before stream) and the upstream body (after tool_choice, before stream); the port ignored the key, so the settings and upstream pieces came out shorter.",
+        "fix_summary": "validate: reject any present service_tier (including null) that is not exactly \"auto\" or \"standard_only\", placed between the stream and tool_choice checks, with the legacy message. Settings and Upstream: add an optional service_tier field between tool_choice and stream, skipped when absent. Tests pin the exact settings and upstream bytes, plus the validation message for null, wrong-case, other strings, numbers, booleans, objects and arrays, and the precedence over tool_choice and under stream.",
+        "diff": "diff --git a/port/src/settings.rs b/port/src/settings.rs\nindex 52e7bb4..1f56cb2 100644\n--- a/port/src/settings.rs\n+++ b/port/src/settings.rs\n@@ -18,6 +18,8 @@ pub struct Settings<'a> {\n     #[serde(skip_serializing_if = \"Option::is_none\")]\n     pub tool_choice: Option<ToolChoice<'a>>,\n     #[serde(skip_serializing_if = \"Option::is_none\")]\n+    pub service_tier: Option<&'a Value>,\n+    #[serde(skip_serializing_if = \"Option::is_none\")]\n     pub stream: Option<bool>,\n }\n \n@@ -64,6 +66,7 @@ pub fn resolve(body: &Value) -> Settings<'_> {\n                 name: if kind == \"tool\" { choice.get(\"name\") } else { None },\n             }\n         }),\n+        service_tier: body.get(\"service_tier\"),\n         stream: body.get(\"stream\").and_then(Value::as_bool),\n     }\n }\ndiff --git a/port/src/upstream.rs b/port/src/upstream.rs\nindex bf5b0d1..70d6827 100644\n--- a/port/src/upstream.rs\n+++ b/port/src/upstream.rs\n@@ -26,6 +26,8 @@ pub struct Upstream<'a> {\n     stop_sequences: Option<&'a Value>,\n     #[serde(skip_serializing_if = \"Option::is_none\")]\n     tool_choice: Option<&'a ToolChoice<'a>>,\n+    #[serde(skip_serializing_if = \"Option::is_none\")]\n+    service_tier: Option<&'a Value>,\n     stream: bool,\n }\n \n@@ -41,6 +43,7 @@ pub fn body<'a>(settings: &'a Settings<'a>, prompt: &'a Prompt<'a>) -> Upstream<\n         thinking: settings.thinking.as_ref(),\n         stop_sequences: settings.stop_sequences,\n         tool_choice: settings.tool_choice.as_ref(),\n+        service_tier: settings.service_tier,\n         stream: true,\n     }\n }\ndiff --git a/port/src/validate.rs b/port/src/validate.rs\nindex 0835b60..4c8b0e3 100644\n--- a/port/src/validate.rs\n+++ b/port/src/validate.rs\n@@ -164,6 +164,12 @@ pub fn validate(body: &Value) -> Result<(), String> {\n     if body.get(\"stream\").is_some_and(|stream| !stream.is_boolean()) {\n         return Err(\"stream: expected a boolean\".into());\n     }\n+    if body\n+        .get(\"service_tier\")\n+        .is_some_and(|tier| !matches!(tier.as_str(), Some(\"auto\" | \"standard_only\")))\n+    {\n+        return Err(\"service_tier: expected 'auto' or 'standard_only'\".into());\n+    }\n     if let Some(choice) = body.get(\"tool_choice\") {\n         let kind = choice.get(\"type\").and_then(Value::as_str);\n         if !choice.is_object() || !kind.is_some_and(|k| TOOL_CHOICE_TYPES.contains(&k)) {",
+        "baseline": "c2b433e7b7",
+        "build": "fa0a7b567b",
+        "pass": 4
+      }
+    ],
+    "notes": [],
+    "kind": "drift",
+    "title": "Accept service_tier and forward it to settings and upstream request",
+    "drift": {
+      "from": "876351f",
+      "to": "bc59bb2",
+      "summary": "Legacy now accepts an optional `service_tier` request field. Since the port must match byte for byte, the ordering details below matter.\n\n1. Validation (`validate`)\n- Placement: after the `stream` boolean check and before the `tool_choice` check. If a body breaks both `stream` and `service_tier`, the `stream` error is still returned. If a body breaks both `service_tier` and `tool_choice` (or any check after it), the `service_tier` error now wins.\n- Rule: if `service_tier` is present (anything other than JS `undefined`), it must be exactly the string \"auto\" or \"standard_only\". Everything else is rejected, including JSON `null`, other strings, different casing, numbers, booleans, objects and arrays. Only a missing key counts as absent; an explicit `null` is an error.\n- Error string, exact: `service_tier: expected 'auto' or 'standard_only'`. It goes through the same rejection path as the other validation errors.\n\n2. Settings (`resolveSettings`)\n- If present, `settings.service_tier` is set to the value as given.\n- Key order: it is inserted after `tool_choice` and before `stream`. Any step that serializes the settings object therefore gets `service_tier` between `tool_choice` (if any) and `stream` (if any).\n- If absent, the key is left out entirely (not null), so output is unchanged.\n\n3. Upstream request (`pre`)\n- `service_tier` is added at the end of the copied-key list, which is now temperature, thinking, stop_sequences, tool_choice, service_tier.\n- In the upstream JSON it appears after `messages` and after any temperature, thinking, stop_sequences and tool_choice keys, and before `stream` (which is always `true` and always last).\n- It is copied only when set in settings.\n\nInputs affected: only requests that include a `service_tier` key, either as new 4xx validation errors or as new keys in the settings and upstream request. Requests without the key produce identical output at every step."
+    },
+    "branch": "thesus/gh-seed5000/T09",
+    "fingerprint": {
+      "key": "9000b47c6a",
+      "step": "resolve_settings",
+      "piece": "settings",
+      "piece_index": 1,
+      "pieces": 1,
+      "relation": "port_shorter",
+      "legacy_len": 133,
+      "port_len": 111,
+      "first_diff_byte": 99,
+      "text": null
+    }
+  },
+  "T10": {
+    "id": "T10",
+    "status": "closed",
+    "keys": [],
+    "stratum": [],
+    "opened_pass": 3,
+    "last_seen_pass": 3,
+    "hits": 0,
+    "attempts": 0,
+    "reopened": 0,
+    "clean_passes": 0,
+    "fixes": [],
+    "notes": [],
+    "kind": "drift",
+    "title": "Accept service_tier, validate it, and forward it to settings and upstream",
+    "drift": {
+      "from": "876351f",
+      "to": "18c0129",
+      "summary": "Legacy now accepts an optional top-level request field `service_tier`. The change touches three places in pipeline.ts, and the port must match each one byte for byte.\n\n1. validate(): If `body.service_tier` is present and is not exactly the string \"auto\" or \"standard_only\", validation fails with exactly this message: `service_tier: expected 'auto' or 'standard_only'`. This covers every non-matching value: other strings, different casing like \"Auto\", the empty string, numbers, booleans, objects and JSON `null`. `null` is rejected because the check is `!== undefined`, so only a missing key skips it. Order matters when a request has several errors. This check runs after the `stream` boolean check and before the `tool_choice` checks. A body with an invalid `stream` still reports the stream error, and a body with both an invalid `service_tier` and an invalid `tool_choice` now reports the service_tier error, where before it reported tool_choice. Requests that used to pass with any non-matching `service_tier` value (it used to be ignored) are now rejected.\n\n2. resolveSettings(): If `service_tier` is present (and valid), `settings.service_tier` is set to that string. It is inserted after `tool_choice` and before `stream`. Key order in the settings object changes for any step or output that serializes settings. Without the field, the settings output stays the same.\n\n3. pre() upstream request: `service_tier` is added to the list of keys copied from settings, after `tool_choice`. The upstream body key order becomes: (existing keys before system…), system?, tools?, messages, temperature?, thinking?, stop_sequences?, tool_choice?, service_tier?, stream=true. So `service_tier` comes right after `tool_choice` (or after the earlier optional keys that are present) and right before `stream`. It is passed through as the same string.\n\nAffected inputs: only requests with a `service_tier` key. Pieces whose output changes: the validation error result, the resolved settings, and the upstream request body built in pre(). Without the field, all output stays the same."
+    },
+    "issue": 22,
+    "branch": "thesus/gh-seed5000/T10",
+    "pr": 24,
+    "covered_by": "T09"
+  },
+  "T11": {
+    "id": "T11",
+    "status": "closed",
+    "keys": [
+      "931dee036e"
+    ],
+    "stratum": [
+      "oversized"
+    ],
+    "opened_pass": 4,
+    "last_seen_pass": 9,
+    "hits": 22,
+    "attempts": 0,
+    "reopened": 0,
+    "clean_passes": 0,
+    "fixes": [],
+    "notes": [],
+    "kind": "fingerprint",
+    "title": "Tokenize verdict piece 2 bytes instead of 120 for oversized input",
+    "fingerprint": {
+      "key": "931dee036e",
+      "step": "tokenize",
+      "piece": "verdict",
+      "piece_index": 2,
+      "pieces": 2,
+      "relation": "port_shorter",
+      "legacy_len": 120,
+      "port_len": 2,
+      "first_diff_byte": 0,
+      "text": null
+    },
+    "first_build": "c2b433e7b7",
+    "issue": 25,
+    "branch": "thesus/gh-seed5000/T11",
+    "covered_by": "T05"
+  },
+  "T12": {
+    "id": "T12",
+    "status": "closed",
+    "keys": [
+      "574d9fefe9",
+      "f7b6702b12",
+      "aec4f10dac",
+      "c781d0e7d2",
+      "05ead26d67",
+      "74c39ce589",
+      "c68f7c80fa"
+    ],
+    "stratum": [
+      "tools"
+    ],
+    "opened_pass": 6,
+    "last_seen_pass": 8,
+    "hits": 21,
+    "attempts": 0,
+    "reopened": 0,
+    "clean_passes": 1,
+    "fixes": [
+      {
+        "commit": "f800586",
+        "title": "ASCII-escape tool_use input in process_output",
+        "root_cause": "Tool_use blocks whose input holds characters at U+007F or above: legacy outputBlock writes input with asciiJson (lowercase \\uXXXX escapes, astral as surrogate pairs), while the port used plain wire::to_string and emitted raw UTF-8, so the piece came out shorter late in the text.",
+        "fix_summary": "output.rs block_piece now serializes tool_use input with the existing wire::to_ascii_string (which matches legacy asciiJson); id/name stay unescaped as in legacy. Added a test in port/tests/pipeline.rs that pins the exact legacy bytes with assert_eq! (the existing assert_same test could not see escaping). Sweep: asciiJson is used only for tool_use input in legacy; streamed events and other blocks use plain JSON.stringify, and the port already matches those.",
+        "diff": "diff --git a/port/src/output.rs b/port/src/output.rs\nindex 44a956f..ef8b633 100644\n--- a/port/src/output.rs\n+++ b/port/src/output.rs\n@@ -67,7 +67,7 @@ fn block_piece(block: &Block) -> Piece {\n                 r#\"{{\"type\":\"tool_use\",\"id\":{},\"name\":{},\"input\":{}}}\"#,\n                 spliced(&block.get(\"id\")),\n                 spliced(&block.get(\"name\")),\n-                wire::to_string(&block.get(\"input\").to_json()),\n+                wire::to_ascii_string(&block.get(\"input\").to_json()),\n             ),\n         ),\n         _ => Piece::new(",
+        "baseline": "424ea4f720",
+        "build": "2dc54da8ea",
+        "pass": 8
+      }
+    ],
+    "notes": [],
+    "kind": "fingerprint",
+    "title": "tool_use content piece shorter in port (diff late in piece)",
+    "fingerprint": {
+      "key": "574d9fefe9",
+      "step": "process_output",
+      "piece": "content[tool_use]",
+      "piece_index": 2,
+      "pieces": 2,
+      "relation": "port_shorter",
+      "legacy_len": 142,
+      "port_len": 135,
+      "first_diff_byte": 95,
+      "text": null
+    },
+    "first_build": "424ea4f720",
+    "issue": 27,
+    "branch": "thesus/gh-seed5000/T12"
+  },
+  "T13": {
+    "id": "T13",
+    "status": "closed",
+    "keys": [],
+    "stratum": [],
+    "opened_pass": 25,
+    "last_seen_pass": 25,
+    "hits": 0,
+    "attempts": 0,
+    "reopened": 0,
+    "clean_passes": 0,
+    "fixes": [],
+    "notes": [],
+    "kind": "memory",
+    "title": "Rules curated from review comments",
+    "issue": 32
+  },
+  "T14": {
+    "id": "T14",
+    "status": "closed",
+    "keys": [],
+    "stratum": [],
+    "opened_pass": 25,
+    "last_seen_pass": 25,
+    "hits": 0,
+    "attempts": 0,
+    "reopened": 0,
+    "clean_passes": 0,
+    "fixes": [],
+    "notes": [],
+    "kind": "sweep",
+    "title": "Sweep: Every fix needs a test in port/tests/pipeline.rs that fails ",
+    "rule": "Every fix needs a test in port/tests/pipeline.rs that fails on the old code. It must pin the exact legacy bytes with assert_eq! on the output text, because reviewers reject fixes that nothing pins.",
+    "issue": 34,
+    "branch": "thesus/gh-seed5000/T14"
+  },
+  "T15": {
+    "id": "T15",
+    "status": "closed",
+    "keys": [],
+    "stratum": [],
+    "opened_pass": 25,
+    "last_seen_pass": 25,
+    "hits": 0,
+    "attempts": 0,
+    "reopened": 0,
+    "clean_passes": 0,
+    "fixes": [
+      {
+        "commit": "27d9a9d",
+        "title": "Read config limits with JavaScript ToNumber semantics",
+        "root_cause": "Deployment configs whose max_output_tokens/context_window are not JSON numbers (null, \"64000\", \"0x10\", [5], \"64k\"): legacy only checks for undefined and then applies Math.min / `>` / String() with ToNumber semantics, while the port's as_f64 read turned every non-number into \"no limit\", so max_tokens stayed unclamped and the context check never fired.",
+        "fix_summary": "Config::model now returns the limit values exactly as written (present or undefined). Settings clamps with js::min(max_tokens, js::to_number(limit)), which gives NaN (written as null) when either side is NaN and -0 below +0. The tokenize check compares total > ToNumber(window) and writes the window in the message with String(window). js.rs gains to_number/string_to_number, which follow StringToNumber: the string is trimmed, an empty string is 0, it may be a decimal literal, Infinity with a sign, or 0x/0o/0b. New assert_eq! tests pin the legacy bytes for string limits (settings, tokenize verdict, upstream), null limits (max_tokens 0 and \"> null maximum\"), and NaN, array, hex and object limits. The existing float-limit tests still pass.",
+        "diff": "diff --git a/port/src/config.rs b/port/src/config.rs\nindex e352afa..0661632 100644\n--- a/port/src/config.rs\n+++ b/port/src/config.rs\n@@ -10,18 +10,22 @@ pub struct Config {\n     pub models: HashMap<String, Value>,\n }\n \n-/// A model's limits, in tokens.\n+/// A model's limits, in tokens, as the config writes them. The legacy service\n+/// only checks a limit against `undefined` and then uses it as JavaScript\n+/// does (`Math.min`, `>`, a template literal), so any JSON value the config\n+/// holds is kept: a number, but also null, a string and so on.\n #[derive(Debug)]\n-pub struct ModelConfig {\n-    pub max_output_tokens: Option<f64>,\n-    pub context_window: Option<f64>,\n+pub struct ModelConfig<'a> {\n+    pub max_output_tokens: Option<&'a Value>,\n+    pub context_window: Option<&'a Value>,\n }\n \n impl Config {\n     /// The limits of `model`, if the config names it.\n-    pub fn model(&self, model: &str) -> Option<ModelConfig> {\n+    pub fn model(&self, model: &str) -> Option<ModelConfig<'_>> {\n         let entry = self.models.get(model)?;\n-        let limit = |name: &str| entry.get(name).and_then(Value::as_f64);\n+        // `entry?.name` is undefined unless the entry is an object holding it.\n+        let limit = |name: &str| entry.as_object().and_then(|entry| entry.get(name));\n         Some(ModelConfig {\n             max_output_tokens: limit(\"max_output_tokens\"),\n             context_window: limit(\"context_window\"),\ndiff --git a/port/src/js.rs b/port/src/js.rs\nindex ad5f538..1452393 100644\n--- a/port/src/js.rs\n+++ b/port/src/js.rs\n@@ -124,6 +124,106 @@ pub fn number(n: &serde_json::Number) -> f64 {\n     n.as_str().parse().expect(\"a JSON number is a float literal\")\n }\n \n+/// `Number(value)` (ToNumber) of a JSON value: null is 0, booleans 0 or 1,\n+/// strings and arrays go through their string form, objects are NaN.\n+pub fn to_number(value: &Value) -> f64 {\n+    match value {\n+        Value::Null => 0.0,\n+        Value::Bool(b) => f64::from(u8::from(*b)),\n+        Value::Number(n) => number(n),\n+        Value::String(s) => string_to_number(s),\n+        Value::Array(_) => string_to_number(&json_to_string(value)),\n+        Value::Object(_) => f64::NAN,\n+    }\n+}\n+\n+/// ToNumber of a string (StringToNumber): trimmed, empty is 0, a decimal\n+/// literal, `Infinity` with an optional sign, or an unsigned `0x`/`0o`/`0b`\n+/// integer; anything else is NaN.\n+pub fn string_to_number(s: &str) -> f64 {\n+    let s = trim(s);\n+    if s.is_empty() {\n+        return 0.0;\n+    }\n+    for (prefix, radix) in [(\"0x\", 16), (\"0X\", 16), (\"0o\", 8), (\"0O\", 8), (\"0b\", 2), (\"0B\", 2)] {\n+        if let Some(digits) = s.strip_prefix(prefix) {\n+            if digits.is_empty() || !digits.chars().all(|c| c.is_digit(radix)) {\n+                return f64::NAN;\n+            }\n+            return radix_integer(digits, radix);\n+        }\n+    }\n+    let (sign, unsigned) = match s.as_bytes()[0] {\n+        b'+' => (1.0, &s[1..]),\n+        b'-' => (-1.0, &s[1..]),\n+        _ => (1.0, s),\n+    };\n+    if unsigned == \"Infinity\" {\n+        return sign * f64::INFINITY;\n+    }\n+    if !decimal_literal(unsigned) {\n+        return f64::NAN;\n+    }\n+    sign * unsigned.parse::<f64>().unwrap_or(f64::NAN)\n+}\n+\n+/// Whether `s` is an unsigned StrDecimalLiteral other than `Infinity`:\n+/// `digits [. digits?]` or `. digits`, then an optional exponent.\n+fn decimal_literal(s: &str) -> bool {\n+    let bytes = s.as_bytes();\n+    let digits = |from: usize| bytes[from..].iter().take_while(|b| b.is_ascii_digit()).count();\n+    let int = digits(0);\n+    let mut i = int;\n+    let mut frac = 0;\n+    if bytes.get(i) == Some(&b'.') {\n+        frac = digits(i + 1);\n+        i += 1 + frac;\n+    }\n+    if int == 0 && frac == 0 {\n+        return false;\n+    }\n+    if matches!(bytes.get(i), Some(b'e' | b'E')) {\n+        i += 1;\n+        if matches!(bytes.get(i), Some(b'+' | b'-')) {\n+            i += 1;\n+        }\n+        let exp = digits(i);\n+        if exp == 0 {\n+            return false;\n+        }\n+        i += exp;\n+    }\n+    i == bytes.len()\n+}\n+\n+/// An unsigned integer in `radix`, rounded to the nearest double.\n+fn radix_integer(digits: &str, radix: u32) -> f64 {\n+    let mut exact: u128 = 0;\n+    for (i, c) in digits.chars().enumerate() {\n+        let d = c.to_digit(radix).expect(\"checked digit\");\n+        match exact.checked_mul(u128::from(radix)).and_then(|n| n.checked_add(u128::from(d))) {\n+            Some(n) => exact = n,\n+            None => {\n+                // Beyond 128 bits: scale the rest (rounding is approximate there).\n+                let rest = digits.len() - i;\n+                return exact as f64 * f64::from(radix).powi(rest as i32);\n+            }\n+        }\n+    }\n+    exact as f64\n+}\n+\n+/// `Math.min(a, b)`: NaN if either is NaN, and -0 below +0.\n+pub fn min(a: f64, b: f64) -> f64 {\n+    if a.is_nan() || b.is_nan() {\n+        f64::NAN\n+    } else if a == 0.0 && b == 0.0 {\n+        if a.is_sign_negative() { a } else { b }\n+    } else {\n+        a.min(b)\n+    }\n+}\n+\n /// `Number.prototype.toString()`.\n pub fn number_to_string(n: f64) -> String {\n     ryu_js::Buffer::new().format(n).to_owned()\ndiff --git a/port/src/settings.rs b/port/src/settings.rs\nindex d7259b7..f0b9d64 100644\n--- a/port/src/settings.rs\n+++ b/port/src/settings.rs\n@@ -4,6 +4,7 @@ use serde::Serialize;\n use serde_json::Value;\n \n use crate::config::Config;\n+use crate::js;\n use crate::validate::integer;\n \n #[derive(Debug, Serialize)]\n@@ -46,7 +47,9 @@ pub fn resolve<'a>(body: &'a Value, config: &Config) -> Settings<'a> {\n     // Clients may ask for more output than the model allows; the legacy\n     // service lowers it to the model's limit rather than reject the request.\n     let max_tokens = match config.model(model).and_then(|m| m.max_output_tokens) {\n-        Some(limit) => max_tokens.min(limit),\n+        // Math.min converts the limit with ToNumber: null is 0, \"64000\" is\n+        // 64000, and anything NaN makes the result NaN (written as null).\n+        Some(limit) => js::min(max_tokens, js::to_number(limit)),\n         None => max_tokens,\n     };\n     let thinking_enabled = body.get(\"thinking\").and_then(|t| t.get(\"type\")).and_then(Value::as_str) == Some(\"enabled\");\ndiff --git a/port/src/tokenize.rs b/port/src/tokenize.rs\nindex 77a25ac..1785239 100644\n--- a/port/src/tokenize.rs\n+++ b/port/src/tokenize.rs\n@@ -27,12 +27,14 @@ impl Estimate {\n     }\n \n     /// The error message when the prompt does not fit in `window` tokens.\n-    pub fn problem(&self, window: Option<f64>) -> Option<String> {\n-        let window = window.filter(|&window| self.total as f64 > window)?;\n+    /// `window` is the config's value as written: `total > window` converts\n+    /// it with ToNumber, and the message writes it with `String(window)`.\n+    pub fn problem(&self, window: Option<&serde_json::Value>) -> Option<String> {\n+        let window = window.filter(|&window| self.total as f64 > js::to_number(window))?;\n         Some(format!(\n             \"prompt is too long: {} tokens > {} maximum\",\n             self.total,\n-            js::number_to_string(window)\n+            js::to_string(&js::Js::Json(window.clone()))\n         ))\n     }\n }",
+        "baseline": "45cdc6bdaa",
+        "build": "be6b5d1779",
+        "pass": 31
+      }
+    ],
+    "notes": [],
+    "kind": "sweep",
+    "title": "Sweep: Test every behavior your change touches, not just the main o",
+    "rule": "Test every behavior your change touches, not just the main one. Example: if you also change how config is read (such as limits written as 64000.0 read with as_f64), add a test for that path too, because untested halves of a change get rejected.",
+    "issue": 35,
+    "branch": "thesus/gh-seed5000/T15"
+  },
+  "T16": {
+    "id": "T16",
+    "status": "closed",
+    "keys": [],
+    "stratum": [],
+    "opened_pass": 25,
+    "last_seen_pass": 25,
+    "hits": 0,
+    "attempts": 0,
+    "reopened": 0,
+    "clean_passes": 0,
+    "fixes": [],
+    "notes": [],
+    "kind": "sweep",
+    "title": "Sweep: Build the test from a request in the thread's own stratum (f",
+    "rule": "Build the test from a request in the thread's own stratum (for example, a tool_choice request for a tool_choice thread), so the test exercises the bug that was reported.",
+    "issue": 36,
+    "branch": "thesus/gh-seed5000/T16"
+  },
+  "T17": {
+    "id": "T17",
+    "status": "closed",
+    "keys": [],
+    "stratum": [],
+    "opened_pass": 25,
+    "last_seen_pass": 25,
+    "hits": 0,
+    "attempts": 0,
+    "reopened": 0,
+    "clean_passes": 0,
+    "fixes": [],
+    "notes": [
+      "engineer: This rule is about the tests a fix adds. The existing assert_same tests are out of scope for this sweep, and a sweep has to fix port code that diverges. If no port code breaks the rule, call give_up and say so."
+    ],
+    "kind": "sweep",
+    "title": "Sweep: Do not use assert_same in new tests. It compares parsed JSON",
+    "rule": "Do not use assert_same in new tests. It compares parsed JSON values, so it cannot see key order or escaping differences, and those are the bugs this port has.",
+    "issue": 37,
+    "branch": "thesus/gh-seed5000/T17"
+  },
+  "T18": {
+    "id": "T18",
+    "status": "closed",
+    "keys": [],
+    "stratum": [],
+    "opened_pass": 25,
+    "last_seen_pass": 25,
+    "hits": 0,
+    "attempts": 0,
+    "reopened": 0,
+    "clean_passes": 0,
+    "fixes": [],
+    "notes": [],
+    "kind": "sweep",
+    "title": "Sweep: Before opening a PR, check whether another thread or PR alre",
+    "rule": "Before opening a PR, check whether another thread or PR already fixes the same bug. Drift review can open the same thread twice after a harness restart, and one bug can show up in two threads. If another thread already covers it, call give_up with covered_by <that thread> instead of merging a duplicate.",
+    "issue": 38,
+    "branch": "thesus/gh-seed5000/T18"
+  },
+  "T19": {
+    "id": "T19",
+    "status": "closed",
+    "keys": [],
+    "stratum": [],
+    "opened_pass": 25,
+    "last_seen_pass": 25,
+    "hits": 0,
+    "attempts": 0,
+    "reopened": 0,
+    "clean_passes": 0,
+    "fixes": [],
+    "notes": [],
+    "kind": "sweep",
+    "title": "Sweep: Pass repro_request, and the request argument of local_check,",
+    "rule": "Pass repro_request, and the request argument of local_check, as a JSON string holding the raw request text, not as an object. Inside an object, escapes such as a lone \\ud800 become U+FFFD before the harness sees them, so the baseline has nothing to show. Run local_check first.",
+    "issue": 39,
+    "branch": "thesus/gh-seed5000/T19"
+  },
+  "T20": {
+    "id": "T20",
+    "status": "closed",
+    "keys": [],
+    "stratum": [],
+    "opened_pass": 32,
+    "last_seen_pass": 32,
+    "hits": 0,
+    "attempts": 0,
+    "reopened": 0,
+    "clean_passes": 0,
+    "fixes": [],
+    "notes": [],
+    "kind": "memory",
+    "title": "Rules curated from review comments",
+    "issue": 41
+  },
+  "T21": {
+    "id": "T21",
+    "status": "closed",
+    "keys": [],
+    "stratum": [],
+    "opened_pass": 32,
+    "last_seen_pass": 32,
+    "hits": 0,
+    "attempts": 0,
+    "reopened": 0,
+    "clean_passes": 0,
+    "fixes": [],
+    "notes": [],
+    "kind": "sweep",
+    "title": "Sweep: Every fix needs a test in port/tests/pipeline.rs that fails ",
+    "rule": "Every fix needs a test in port/tests/pipeline.rs that fails on the old code. Pin the exact legacy bytes with assert_eq! on the output text, because reviewers reject fixes that nothing pins.",
+    "issue": 43,
+    "branch": "thesus/gh-seed5000/T21"
+  },
+  "T22": {
+    "id": "T22",
+    "status": "closed",
+    "keys": [],
+    "stratum": [],
+    "opened_pass": 32,
+    "last_seen_pass": 32,
+    "hits": 0,
+    "attempts": 0,
+    "reopened": 0,
+    "clean_passes": 0,
+    "fixes": [],
+    "notes": [],
+    "kind": "sweep",
+    "title": "Sweep: In a rule sweep, fix only port code that diverges from legac",
+    "rule": "In a rule sweep, fix only port code that diverges from legacy. Leave existing tests alone, for example old assert_same tests, because the test rules cover the tests a fix adds. If no port code breaks the rule, call give_up and say so.",
+    "issue": 44,
+    "branch": "thesus/gh-seed5000/T22"
+  },
+  "T23": {
+    "id": "T23",
+    "status": "closed",
+    "keys": [
+      "6dfbf5e50d",
+      "31909f8cd6"
+    ],
+    "stratum": [],
+    "opened_pass": 35,
+    "last_seen_pass": 37,
+    "hits": 96,
+    "attempts": 0,
+    "reopened": 0,
+    "clean_passes": 1,
+    "fixes": [
+      {
+        "commit": "f1a673b",
+        "title": "Add stop_details to non-streaming envelope",
+        "root_cause": "Legacy 66aae1d writes stop_details (res.stop_details ?? null, as the model sent it) after stop_sequence in the non-streaming envelope, while the port's Envelope had no such field, so every non-streaming envelope came out shorter.",
+        "fix_summary": "Keep the message_start message's stop_details as a raw serde_json Value on the assembled Message (key order preserved by wire::parse), and serialize it in the Envelope struct right after stop_sequence, defaulting to null (no skip_serializing_if). Updated the split-chunk envelope test to the new legacy bytes and added assert_eq! tests for a nested, unsorted stop_details and for missing/null stop_details.",
+        "diff": "diff --git a/port/src/assemble.rs b/port/src/assemble.rs\nindex 884e52f..c9d9177 100644\n--- a/port/src/assemble.rs\n+++ b/port/src/assemble.rs\n@@ -17,6 +17,8 @@ pub struct Message {\n     pub model: Option<Value>,\n     pub stop_reason: Option<Value>,\n     pub stop_sequence: Option<Value>,\n+    /// `stop_details` as the model's message_start sent it, kept raw.\n+    pub stop_details: Option<Value>,\n     /// The usage object's properties; a usage that is not an object has none\n     /// the gateway reads.\n     pub usage: Map<String, Value>,\n@@ -111,6 +113,7 @@ pub fn assemble(events: &[Event]) -> serde_json::Result<Message> {\n                     model: field(\"model\"),\n                     stop_reason: field(\"stop_reason\"),\n                     stop_sequence: field(\"stop_sequence\"),\n+                    stop_details: field(\"stop_details\"),\n                     usage: properties(start.and_then(|m| m.get(\"usage\"))),\n                     content: Vec::new(),\n                 };\ndiff --git a/port/src/output.rs b/port/src/output.rs\nindex ef8b633..e82c5e6 100644\n--- a/port/src/output.rs\n+++ b/port/src/output.rs\n@@ -21,6 +21,7 @@ struct Envelope<'a> {\n     #[serde(skip_serializing_if = \"Option::is_none\")]\n     stop_reason: Option<&'a Value>,\n     stop_sequence: &'a Value,\n+    stop_details: &'a Value,\n }\n \n /// `JSON.stringify` of an object literal: a property holding `undefined` is\n@@ -87,6 +88,7 @@ pub fn message(message: &Message) -> Vec<Option<Piece>> {\n         model: message.model.as_ref(),\n         stop_reason: message.stop_reason.as_ref(),\n         stop_sequence: message.stop_sequence.as_ref().unwrap_or(&Value::Null),\n+        stop_details: message.stop_details.as_ref().unwrap_or(&Value::Null),\n     };\n     let mut pieces = vec![Some(Piece::new(\"envelope\", wire::to_string(&envelope)))];\n     pieces.extend(message.content.iter().map(|block| block.as_ref().map(block_piece)));",
+        "baseline": "be6b5d1779",
+        "build": "8783e71d38",
+        "pass": 37
+      }
+    ],
+    "notes": [],
+    "kind": "drift",
+    "title": "Add stop_details to non-streaming message envelope",
+    "drift": {
+      "from": "e4993d3",
+      "to": "66aae1d",
+      "summary": "Legacy commit 66aae1d (legacy/pipeline.ts, post()) changes the non-streaming path only (opts.stream === false). The \"envelope\" output step is JSON.stringify of the envelope object, and that object now has a new key `stop_details`. Its value is `res.stop_details ?? null`. If the model response has no stop_details, or it is undefined or null, the value is JSON `null`. Otherwise the value is copied through exactly as the model sent it.\n\nKey order is part of the byte-for-byte output. `stop_details` comes right after `stop_sequence`, so the order is: ...model, stop_reason, stop_sequence, stop_details. Any keys the envelope already has after stop_sequence (not visible in this hunk) stay after stop_details. The value must serialize the way JSON.stringify would: compact, with any nested object keys in the order the model sent them. Don't let a Rust struct reorder fields, and don't drop the key when it's null. Use null, not skip_serializing_if.\n\nAffected: every non-streaming request. The envelope step's text changes even when the model sends no stop_details, because `\"stop_details\":null` is always added. The content block steps (outputBlock) don't change, and the streaming path doesn't change.\n\nTo port: add an optional stop_details field to the parsed model response (keep it as a raw JSON value so the bytes match), and write it into the envelope after stop_sequence, defaulting to null."
+    },
+    "issue": 45,
+    "branch": "thesus/gh-seed5000/T23",
+    "fingerprint": {
+      "key": "6dfbf5e50d",
+      "step": "process_output",
+      "piece": "envelope",
+      "piece_index": 1,
+      "pieces": 2,
+      "relation": "port_shorter",
+      "legacy_len": 175,
+      "port_len": 155,
+      "first_diff_byte": 154,
+      "text": null
+    }
+  }
+}
