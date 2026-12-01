@@ -56,7 +56,8 @@ def launch(shape, fixture):
     prompt = (
         f"Repair parity cluster {shape}. The exact captured case is {sample}. "
         f"Run the verifier on it first and fix the reported root cause. "
-        f"Save a minimized synthetic regression fixture at {fixture}."
+        f"Save a minimized synthetic regression fixture at {fixture}. "
+        "Run each verifier or Cargo command separately from the repository root."
     )
     run(
         "claude", "-p", prompt, "--restricted", "--strict-mcp-config",
@@ -64,9 +65,9 @@ def launch(shape, fixture):
         "--append-system-prompt-file", str(ROOT / "CLAUDE.md"),
         "--tools", "Read,Edit,Write,Bash",
         "--allowedTools",
-        "Read,Edit,Write,Bash(python3 harness/local_check.py:*),Bash(cargo build:*),Bash(cargo test:*)",
-        "--disallowedTools", "Edit(/legacy/**),Write(/legacy/**),Edit(/harness/**),Write(/harness/**),"
-        "Edit(/logs/**),Write(/logs/**),Edit(/CLAUDE.md),Write(/CLAUDE.md)",
+        f"Read,Edit(/target/**),Edit(/{fixture}),Edit(/Cargo.lock),"
+        f"Bash(python3 harness/local_check.py {sample}),"
+        f"Bash(python3 harness/local_check.py {fixture}),Bash(cargo build),Bash(cargo test)",
         timeout=420,
     )
 
