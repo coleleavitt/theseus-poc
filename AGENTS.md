@@ -19,3 +19,6 @@ which an engineer approves.
 ## Rules learned from review
 
 ## Notes from review
+- T02: The fix is right, but it has no test that fails on the old code. Add a test to port/tests/pipeline.rs that pins the exact legacy bytes of the settings piece with assert_eq! on the text. Do not use assert_same in new tests: it compares parsed JSON values, so it cannot catch key order or escaping differences, which are exactly the bugs this port has.
+- T03: Right fix, same gap as the T02 review: there is no test that fails on the old code. Pin the exact legacy bytes of the tools piece in port/tests/pipeline.rs with assert_eq! on the text. The bug is key order, which assert_same cannot see.
+- T01: Right fix, and it is the same change as PR #20 (T03): one bug in two threads. Same gap as the T02 review, too: add a test to port/tests/pipeline.rs that pins the exact legacy bytes with assert_eq! on the text, using a tool_choice request, which is this thread's stratum. assert_same cannot see key order.
