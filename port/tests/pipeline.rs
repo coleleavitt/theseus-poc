@@ -48,6 +48,37 @@ fn reply(events: &[(&str, &str)]) -> Vec<Step> {
 }
 
 #[test]
+fn accepts_lone_surrogate_escapes() {
+    let steps = pre(
+        br#"{"model":"claude-x","max_tokens":100,"messages":[{"role":"user","content":"x\ud800 y"}]}"#,
+        &sandbox(),
+    );
+    assert_eq!(piece(&steps, "validate", "verdict"), "ok");
+    assert_eq!(
+        piece(&steps, "tokenize", "estimate"),
+        r#"{"system":1,"tools":1,"messages":22,"total":24}"#
+    );
+    assert_eq!(
+        piece(&steps, "upstream", "body"),
+        r#"{"model":"claude-x","max_tokens":100,"messages":[{"role":"user","content":[{"type":"text","text":"x\ud800 y"}]}],"stream":true}"#
+    );
+}
+
+#[test]
+fn surrogate_pairs_and_lone_halves_mix() {
+    // A pair stays one character; a lone low half and a reversed pair stay escapes.
+    let steps = pre(
+        br#"{"model":"claude-x","max_tokens":100,"messages":[{"role":"user","content":"\ud83d\ude00\udc00\ud800\\ud800"}]}"#,
+        &sandbox(),
+    );
+    assert_eq!(piece(&steps, "validate", "verdict"), "ok");
+    assert_eq!(
+        piece(&steps, "build_prompt", "messages"),
+        "[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"\u{1F600}\\udc00\\ud800\\\\ud800\"}]}]"
+    );
+}
+
+#[test]
 fn accepts_a_minimal_request() {
     let steps = pre(
         br#"{"model":"m","max_tokens":10,"messages":[{"role":"user","content":"hi"}]}"#,

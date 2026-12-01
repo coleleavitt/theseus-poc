@@ -12,13 +12,109 @@ use crate::{js, surrogates};
 /// `JSON.parse` of UTF-8 text: no limit on nesting depth, numbers as
 /// doubles (an integer beyond 2^53 rounds, `1e400` is Infinity).
 pub fn parse(text: &[u8]) -> serde_json::Result<Value> {
-    let mut de = serde_json::Deserializer::from_slice(text);
+    // JSON.parse accepts lone surrogate escapes (`"\ud800"`), which serde_json
+    // rejects; every string is rewritten into the port's encoding first (see
+    // [`surrogates`]), so the parsed strings come out encoded.
+    let text = encode_strings(text);
+    let mut de = serde_json::Deserializer::from_slice(&text);
     de.disable_recursion_limit();
     let value = Value::deserialize(&mut de)?;
     de.end()?;
     // Objects keep the key order of the text, as JSON.parse does; a repeated
     // key keeps its first position and takes the last value.
     Ok(value)
+}
+
+/// The four hex digits at `at`, as a code unit.
+fn hex4(text: &[u8], at: usize) -> Option<u16> {
+    let digits = text.get(at..at + 4)?;
+    if !digits.iter().all(u8::is_ascii_hexdigit) {
+        return None;
+    }
+    u16::from_str_radix(std::str::from_utf8(digits).ok()?, 16).ok()
+}
+
+/// The `\uXXXX` escape at `at` (pointing at the backslash), as a code unit.
+fn unit_escape(text: &[u8], at: usize) -> Option<u16> {
+    if text.get(at) == Some(&b'\\') && text.get(at + 1) == Some(&b'u') {
+        hex4(text, at + 2)
+    } else {
+        None
+    }
+}
+
+/// JSON text with, inside every string literal, each lone surrogate escape
+/// and each [`surrogates::MARK`] (raw or as an escaped pair) written as raw
+/// text in the port's encoding. Everything else is copied unchanged, so text
+/// that is not valid JSON or UTF-8 still fails to parse.
+fn encode_strings(text: &[u8]) -> std::borrow::Cow<'_, [u8]> {
+    let mark = surrogates::MARK.to_string();
+    if !text.windows(2).any(|w| w == b"\\u") && !text.windows(4).any(|w| w == mark.as_bytes()) {
+        return std::borrow::Cow::Borrowed(text);
+    }
+    let mut out = Vec::with_capacity(text.len() + 8);
+    let mut in_string = false;
+    let mut i = 0;
+    while i < text.len() {
+        let b = text[i];
+        if !in_string {
+            if b == b'"' {
+                in_string = true;
+            }
+            out.push(b);
+            i += 1;
+            continue;
+        }
+        match b {
+            b'"' => {
+                in_string = false;
+                out.push(b);
+                i += 1;
+            }
+            b'\\' => match unit_escape(text, i) {
+                Some(unit) if (0xD800..0xDC00).contains(&unit) => {
+                    match unit_escape(text, i + 6).filter(|low| (0xDC00..0xE000).contains(low)) {
+                        Some(low) => {
+                            let c = 0x10000 + ((u32::from(unit) - 0xD800) << 10) + (u32::from(low) - 0xDC00);
+                            if c == u32::from(surrogates::MARK) {
+                                out.extend_from_slice(mark.repeat(2).as_bytes());
+                            } else {
+                                out.extend_from_slice(&text[i..i + 12]);
+                            }
+                            i += 12;
+                        }
+                        None => {
+                            out.extend_from_slice(surrogates::unit_string(unit).as_bytes());
+                            i += 6;
+                        }
+                    }
+                }
+                Some(unit) if (0xDC00..0xE000).contains(&unit) => {
+                    out.extend_from_slice(surrogates::unit_string(unit).as_bytes());
+                    i += 6;
+                }
+                Some(_) => {
+                    out.extend_from_slice(&text[i..i + 6]);
+                    i += 6;
+                }
+                None => {
+                    // Any other escape: copy the backslash and the byte after it.
+                    let end = (i + 2).min(text.len());
+                    out.extend_from_slice(&text[i..end]);
+                    i = end;
+                }
+            },
+            _ if text[i..].starts_with(mark.as_bytes()) => {
+                out.extend_from_slice(mark.repeat(2).as_bytes());
+                i += mark.len();
+            }
+            _ => {
+                out.push(b);
+                i += 1;
+            }
+        }
+    }
+    std::borrow::Cow::Owned(out)
 }
 
 /// Compact JSON as `JSON.stringify` writes it (encoded, see

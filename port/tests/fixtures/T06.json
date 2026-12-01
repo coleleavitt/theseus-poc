@@ -1,0 +1,7 @@
+[
+  {
+    "thread": "T06",
+    "root_cause": "Requests whose strings hold a lone surrogate escape like \\ud800: legacy JSON.parse accepts them, while serde_json rejects them, so the port answered \"body: invalid JSON\" (88 B) where legacy said \"ok\" (2 B).",
+    "request": "{\"model\":\"claude-x\",\"max_tokens\":100,\"messages\":[{\"role\":\"user\",\"content\":\"x\\ud800 y\"}]}"
+  }
+]
