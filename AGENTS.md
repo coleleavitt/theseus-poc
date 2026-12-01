@@ -19,3 +19,4 @@ which an engineer approves.
 ## Rules learned from review
 
 ## Notes from review
+- T02: The fix is right, but it has no test that fails on the old code. Add a test to port/tests/pipeline.rs that pins the exact legacy bytes of the settings piece with assert_eq! on the text. Do not use assert_same in new tests: it compares parsed JSON values, so it cannot catch key order or escaping differences, which are exactly the bugs this port has.
