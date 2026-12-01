@@ -143,6 +143,28 @@ fn tool_schema_keeps_javascript_key_order() {
     );
 }
 
+// Legacy bytes for a request with tool_choice: the input_schema keeps the
+// request's key order ("type" before "properties"), it is not sorted.
+#[test]
+fn tool_choice_request_keeps_schema_key_order() {
+    let steps = pre(
+        br#"{"model":"claude-x","max_tokens":100,"messages":[{"role":"user","content":"hi"}],"tools":[{"name":"get_weather","description":"Weather","input_schema":{"type":"object","properties":{"city":{"type":"string"}},"required":["city"]}}],"tool_choice":{"type":"auto"}}"#,
+        &sandbox(),
+    );
+    assert_eq!(
+        piece(&steps, "build_prompt", "tools"),
+        r#"[{"name":"get_weather","description":"Weather","input_schema":{"type":"object","properties":{"city":{"type":"string"}},"required":["city"]}}]"#
+    );
+    assert_eq!(
+        piece(&steps, "tokenize", "estimate"),
+        r#"{"system":1,"tools":44,"messages":18,"total":63}"#
+    );
+    assert_eq!(
+        piece(&steps, "upstream", "body"),
+        r#"{"model":"claude-x","max_tokens":100,"tools":[{"name":"get_weather","description":"Weather","input_schema":{"type":"object","properties":{"city":{"type":"string"}},"required":["city"]}}],"messages":[{"role":"user","content":[{"type":"text","text":"hi"}]}],"tool_choice":{"type":"auto"},"stream":true}"#
+    );
+}
+
 #[test]
 fn integer_like_keys_go_first_in_numeric_order() {
     let steps = pre(

@@ -1,7 +1,7 @@
 [
   {
     "thread": "T01",
-    "root_cause": "wire::parse sorted every object's keys alphabetically after parsing, so any request object whose keys were not already sorted (e.g. a tool input_schema written {\"type\",\"properties\",...}) was re-serialized in a different order than JSON.parse/JSON.stringify keep, giving same-length diffs in the tools piece (and in tokenize/upstream).",
+    "root_cause": "wire::parse sorted every object's keys alphabetically after parsing, so request objects whose keys were not already sorted (such as a tool input_schema written {\"type\",\"properties\",...}) came out in a different order than JSON.parse/JSON.stringify keep. That gave same-length diffs in the tools piece, and in tokenize and upstream too.",
     "request": {
       "model": "claude-x",
       "max_tokens": 100,
