@@ -6,7 +6,7 @@ import re
 import subprocess
 import sys
 
-from shadow import ROOT, locked_index, sample_path
+from shadow import ROOT, locked_index, read_case, replay, sample_path
 
 
 def git(*args):
@@ -102,13 +102,15 @@ def main():
         base = git("rev-parse", "HEAD").strip()
         branch = f"theseus/fix-{shape}"
         fixture = f"tests/parity_cases/{shape}.json"
-        if not (ROOT / relative_sample(shape)).is_file():
-            raise ValueError(f"Missing sample: {relative_sample(shape)}")
+        sample = read_case(sample_path(shape))
+        run("cargo", "build", "--locked")
+        if not any(diff.metadata()["shape_hash"] == shape for diff in replay(sample)):
+            raise ValueError(f"Cluster {shape} does not reproduce on this checkout")
         git("switch", "-c", branch)
         print(f"Selected {shape} on {branch}", flush=True)
         launch(shape, fixture)
         commit_candidate(shape, base, branch, fixture)
-    except (OSError, ValueError, subprocess.SubprocessError) as error:
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
         print(f"Triage failed: {error}", file=sys.stderr)
         return 1
     print(f"Committed {branch}. Pending human PR review.")
