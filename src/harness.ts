@@ -118,9 +118,11 @@ class Harness {
   readonly threads = loadThreads();
   readonly mainLock = new Lock();
   readonly running = new Map<string, Promise<void>>();
+  readonly workers = new Map<string, Worker>();
   readonly slots: boolean[];
   readonly events: string[] = [];
   currentPass = 0;
+  passHead = "HEAD";
 
   constructor(
     readonly opts: Options,
@@ -142,6 +144,14 @@ class Harness {
 
   private list(...statuses: Thread["status"][]): Thread[] {
     return Object.values(this.threads).filter((t) => statuses.includes(t.status));
+  }
+
+  /** Whether the thread's latest fix is in the build this pass runs. */
+  private async deployed(t: Thread): Promise<boolean> {
+    const fix = t.fixes.at(-1) ?? (t.covered_by ? this.threads[t.covered_by]?.fixes.at(-1) : undefined);
+    if (!fix) return false;
+    const proc = Bun.spawn(["git", "merge-base", "--is-ancestor", fix.commit, this.passHead], { cwd: ROOT, stdout: "ignore", stderr: "ignore" });
+    return (await proc.exited) === 0;
   }
 
   // ---- legacy changes ------------------------------------------------------
@@ -221,14 +231,28 @@ class Harness {
     }
   }
 
-  /** Open threads whose keys vanished, while the build they were first seen on still shows them: another fix covered them. */
+  /**
+   * Threads without a fix of their own whose keys vanished, while the build
+   * they were first seen on still shows them: another fix covered them. An
+   * open thread closes; a worker on one is told.
+   */
   private async closeCovered(records: ShadowRecord[], primary: Build, found: Cluster[]): Promise<void> {
-    for (const t of this.list("open", "stuck")) {
+    for (const t of this.list("open", "stuck", "working")) {
       if (t.kind !== "fingerprint" || !t.first_build || t.first_build === primary.id) continue;
       if (found.some((c) => t.keys.includes(c.key))) continue;
       const onControl = records.filter((r) => r.outcome !== "error" && t.keys.includes(r.controls[t.first_build!] ?? ""));
       if (onControl.length < this.opts.minEvidence) continue;
       const fixes = this.list("merged", "closed").flatMap((o) => o.fixes.map((f) => `${f.commit} (${o.id})`));
+      if (t.status === "working") {
+        const worker = this.workers.get(t.id);
+        if (worker && !worker.notices.length) {
+          worker.notices.push(
+            `on pass ${this.currentPass} this thread's keys are gone from production traffic on build ${primary.id}, while build ${t.first_build} still shows them on ${onControl.length} requests: a fix merged since (${fixes.join(", ")}) seems to cover this bug. Your worktree does not have it yet. Unless you know your change is still needed, call give_up and say the thread is covered.`,
+          );
+          await this.channel.post(t, "coordinator", `told the worker that merged fixes seem to cover this thread (gone on ${primary.id}, ${onControl.length} requests on ${t.first_build}).`);
+        }
+        continue;
+      }
       t.status = "closed";
       await this.channel.close(t, `gone without a fix of its own: build ${t.first_build} still shows it on ${onControl.length} requests of this traffic, build ${primary.id} on none. Covered by: ${fixes.join(", ")}.`);
       this.event(`${t.id} closed: covered by another thread's fix`);
@@ -248,7 +272,7 @@ class Harness {
       t.hits += c.count;
       t.last_seen_pass = pass;
       t.fingerprint ??= c.fingerprint;
-      if (t.status === "closed") {
+      if (t.status === "closed" && (await this.deployed(t))) {
         t.status = "open";
         t.reopened++;
         await this.channel.reopen(t, `pass ${pass}: regression, key ${c.key} is back (${c.count} requests). Reopened.`);
@@ -283,7 +307,7 @@ class Harness {
       t.last_seen_pass = pass;
       t.stratum = t.stratum.filter((f) => c.stratum.includes(f));
       const note = `coordinator, pass ${pass}: linked new key ${c.key} (${family(c.fingerprint)}, byte ${c.fingerprint.first_diff_byte}, ${c.count} requests): ${d.reason}`;
-      if (t.status === "merged" || t.status === "closed") {
+      if ((t.status === "merged" || t.status === "closed") && (await this.deployed(t))) {
         t.status = "open";
         t.reopened++;
         t.clean_passes = 0;
@@ -335,7 +359,7 @@ class Harness {
 
   // ---- workers -------------------------------------------------------------
 
-  private dispatch(clustersByThread: Map<string, Cluster[]>, baseline: Build): void {
+  private dispatch(clustersByThread: Map<string, Cluster[]>): void {
     const rank = (t: Thread) => ({ drift: 0, memory: 0, sweep: 1, fingerprint: 2 })[t.kind] * 1e6 - (clustersByThread.get(t.id) ?? []).reduce((n, c) => n + c.count, 0);
     const ready = this.list("open").sort((a, b) => rank(a) - rank(b));
     for (const t of ready) {
@@ -343,7 +367,7 @@ class Harness {
       if (slot < 0) return;
       this.slots[slot] = true;
       t.status = "working";
-      const job = this.work(t, clustersByThread.get(t.id) ?? [], baseline, slot)
+      const job = this.work(t, clustersByThread.get(t.id) ?? [], slot)
         .catch(async (e) => {
           t.status = "open";
           t.attempts++;
@@ -353,6 +377,7 @@ class Harness {
         .finally(() => {
           this.slots[slot] = false;
           this.running.delete(t.id);
+          this.workers.delete(t.id);
           this.save();
         });
       this.running.set(t.id, job);
@@ -362,6 +387,7 @@ class Harness {
 
   private async waitForDecision(t: Thread): Promise<ReviewDecision> {
     if (this.opts.autoApprove) return { approved: true, reviewer: "auto-approve (--auto-approve)" };
+    console.log(`  review waiting: ${t.id} (${t.kind})${t.pr ? ` PR #${t.pr}` : t.issue ? ` issue #${t.issue}` : ""}`);
     for (;;) {
       const d = await this.channel.decision(t).catch(() => null);
       if (d) return d;
@@ -377,8 +403,12 @@ class Harness {
     });
   }
 
-  /** Merge a reviewed branch into main. Returns a problem for the worker, or null once merged. */
-  private async mergeToMain(t: Thread, ws: Workspace, checkPort: boolean): Promise<string | null> {
+  /**
+   * Merge a reviewed branch into main. Returns a problem for the worker, or
+   * the build of main just before the merge: the same code without this fix,
+   * which the outer loop runs as the fix's control.
+   */
+  private async mergeToMain(t: Thread, ws: Workspace, checkPort: boolean): Promise<string | Build> {
     return this.mainLock.run(async () => {
       const conflicts = await ws.mergeMain();
       if (conflicts.length) {
@@ -392,8 +422,10 @@ class Harness {
         const failures = [...fixtures.failures, ...(cargo.ok ? [] : [`cargo test:\n${cargo.output}`])];
         if (failures.length) return `after merging main (other fixes landed) these fail:\n- ${failures.join("\n- ")}`;
       }
+      const before = await buildPort();
+      if (!before.ok) throw new Error(`main does not build:\n${before.output}`);
       await gitOk(ROOT, "merge", "--ff-only", "--quiet", ws.branch);
-      return null;
+      return before;
     });
   }
 
@@ -408,10 +440,14 @@ class Harness {
     writeFileSync(path, JSON.stringify([...earlier, ...fresh], null, 2) + "\n");
   }
 
-  private async work(t: Thread, clusters: Cluster[], baseline: Build, slot: number): Promise<void> {
+  private async work(t: Thread, clusters: Cluster[], slot: number): Promise<void> {
     const ws = await Workspace.create(t.id, this.opts.run, slot);
     t.branch = ws.branch;
+    // The baseline is the worktree as created: main at dispatch, whatever merged since the pass's build.
+    const baseline = await ws.build();
+    if (!baseline.ok) throw new Error(`main does not build in the worktree:\n${baseline.output}`);
     const worker = new Worker(t, clusters, ws, baseline, this.channel);
+    this.workers.set(t.id, worker);
     const started = Date.now();
     const cost = () => {
       const u = worker.usage;
@@ -447,10 +483,11 @@ class Harness {
         console.log(`\n----- PR ${t.id}: ${s.title} -----\n${diff}\n-----`);
         const decision = await this.waitForDecision(t);
         if (decision.approved) {
-          const problem = await this.mergeToMain(t, ws, true);
-          if (problem) {
+          const fixDiff = await ws.diff(["port/src", "port/Cargo.toml"]);
+          const merged = await this.mergeToMain(t, ws, true);
+          if (typeof merged === "string") {
             t.status = "working";
-            outcome = await worker.run(problem);
+            outcome = await worker.run(merged);
             continue;
           }
           const commit = await gitOk(ROOT, "rev-parse", "--short", "HEAD");
@@ -458,7 +495,7 @@ class Harness {
           if (!build.ok) throw new Error(`main does not build after merging ${t.id}:\n${build.output}`);
           // Drift and sweep work is done once merged, unless traffic already showed its fingerprints.
           const done = t.kind !== "fingerprint" && t.keys.length === 0;
-          t.fixes.push({ commit, title: s.title, root_cause: s.root_cause, fix_summary: s.fix_summary, baseline: baseline.id, build: build.id, pass: this.currentPass });
+          t.fixes.push({ commit, title: s.title, root_cause: s.root_cause, fix_summary: s.fix_summary, diff: fixDiff.slice(0, 12_000), baseline: merged.id, build: build.id, pass: this.currentPass });
           t.status = done ? "closed" : "merged";
           t.clean_passes = 0;
           await this.channel.finishReview(t, true, `merged ${commit} (${decision.reviewer}); build ${build.id} deployed to the shadow.${done ? "" : " Watching production traffic for the fingerprint."}`);
@@ -502,10 +539,16 @@ class Harness {
       }
       break;
     }
+    const cover = outcome.covered_by ? this.threads[outcome.covered_by] : undefined;
     if (t.kind === "sweep" && outcome.status === "gave_up") {
       t.status = "closed";
       await this.channel.close(t, `sweep found nothing to fix: ${outcome.reason}`);
       this.event(`${t.id} sweep: nothing violates the rule`);
+    } else if (outcome.status === "gave_up" && cover && cover.id !== t.id && cover.fixes.length) {
+      t.status = "closed";
+      t.covered_by = cover.id;
+      await this.channel.close(t, `covered by ${cover.id}'s fix ${cover.fixes.at(-1)!.commit}, says the worker: ${outcome.reason} If the keys come back on a build with that fix, the thread reopens.`);
+      this.event(`${t.id} closed: covered by ${cover.id}`);
     } else {
       t.attempts++;
       t.status = t.attempts >= this.opts.maxAttempts ? "stuck" : "open";
@@ -540,8 +583,8 @@ class Harness {
       await ws.remove();
       return;
     }
-    const problem = await this.mergeToMain(t, ws, false);
-    if (problem) throw new Error(`the curated rules do not merge: ${problem}`);
+    const merged = await this.mergeToMain(t, ws, false);
+    if (typeof merged === "string") throw new Error(`the curated rules do not merge: ${merged}`);
     await this.channel.finishReview(t, true, `rules and lints merged (${decision.reviewer}).`);
     t.status = "closed";
     await ws.remove();
@@ -559,10 +602,14 @@ class Harness {
     this.currentPass = pass;
     await this.shipReleases(pass);
     await this.reviewLegacy(pass);
-    const primary = await this.mainLock.run(() => buildPort());
+    // The build and the commit it was made from: a thread's fix is on this
+    // pass's traffic only if its commit is in that history.
+    const { primary, head } = await this.mainLock.run(async () => ({ primary: await buildPort(), head: await gitOk(ROOT, "rev-parse", "HEAD") }));
     if (!primary.ok) throw new Error(`main does not build:\n${primary.output}`);
+    this.passHead = head;
     const controls = this.controls(primary);
-    const verifying = this.list("merged");
+    const verifying: Thread[] = [];
+    for (const t of this.list("merged")) if (await this.deployed(t)) verifying.push(t);
     const started = Date.now();
     const shadow = await shadowPass({
       pass,
@@ -603,7 +650,7 @@ class Harness {
       const t = Object.values(this.threads).find((x) => x.keys.includes(c.key));
       if (t) byThread.set(t.id, [...(byThread.get(t.id) ?? []), c]);
     }
-    if (this.opts.dispatch) this.dispatch(byThread, primary);
+    if (this.opts.dispatch) this.dispatch(byThread);
     this.save();
     appendFileSync(
       HISTORY,

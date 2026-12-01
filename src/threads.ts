@@ -28,7 +28,9 @@ export interface FixRecord {
   title: string;
   root_cause: string;
   fix_summary: string;
-  /** The build the worker started from: the control for the A/B check. */
+  /** The fix's change to the port, for the next worker if the thread reopens. */
+  diff: string;
+  /** Main just before the merge (the same code without this fix): the control for the A/B check. */
   baseline: string;
   build: string;
   pass: number;
@@ -55,6 +57,8 @@ export interface Thread {
   drift?: { from: string; to: string; summary: string };
   rule?: string;
   exemption?: string;
+  /** The thread whose merged fix also removed this one's bug. */
+  covered_by?: string;
   /** Messages from engineers that the next worker should read. */
   notes: string[];
   issue?: number;

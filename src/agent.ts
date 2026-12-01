@@ -12,7 +12,7 @@ import { family } from "./compare.ts";
 import { ROOT, VAR_DIR, type Build } from "./impls.ts";
 import { localCheck, type LocalCheckResult } from "./local_check.ts";
 import { checkFixtures, configFile, lintDiff, loadFixtures, loadLints, runCargoTests } from "./review.ts";
-import type { Thread } from "./threads.ts";
+import { recordComment, type Thread } from "./threads.ts";
 import type { Cluster } from "./triage.ts";
 import { gitOk, type Workspace } from "./workspace.ts";
 
@@ -52,6 +52,7 @@ export interface WorkerOutcome {
   status: "submitted" | "exemption" | "gave_up" | "out_of_turns";
   submission?: Submission;
   reason?: string;
+  covered_by?: string;
   turns: number;
   usage: Usage;
 }
@@ -152,7 +153,14 @@ const TOOLS = [
   {
     name: "give_up",
     description: "Stop without a fix and say what blocked you (for a sweep: that nothing violates the rule).",
-    input_schema: { type: "object", properties: { reason: { type: "string" } }, required: ["reason"] },
+    input_schema: {
+      type: "object",
+      properties: {
+        reason: { type: "string" },
+        covered_by: { type: "string", description: "If another thread's merged fix already removes this bug: that thread's id." },
+      },
+      required: ["reason"],
+    },
   },
 ];
 
@@ -167,7 +175,7 @@ function systemPrompt(): string {
 
 Production shadows live traffic through both implementations. The model runs once per request and its SSE stream is replayed, in the network chunks it arrived in, through both output paths. You cannot see that traffic: customer requests are private. When outputs differ, production records only a fingerprint: the step, the piece of the step's output (label, index and count), the byte length on each side, the byte offset of the first difference, and how the lengths relate. Text is never recorded. A request records only its first divergence. One bug can leave several fingerprint keys (the same mistake at different offsets); the coordinator links them to one thread.
 
-The sandbox is not production. Your local_check uses config/sandbox.json, while production runs with its own deployment config, which you cannot read and which may be stale or encoded differently in the sandbox. Your fake model streams one SSE event per chunk unless you pass reply_chunks; the real network does not promise that. When a fix matches locally but the fingerprint stays on traffic, suspect these differences and test them with the config and reply_chunks parameters.
+The sandbox is not production. Your local_check uses config/sandbox.json, while production runs with its own deployment config, which you cannot read. Your fake model streams one SSE event per chunk unless you pass reply_chunks. When a fix matches locally but the fingerprint stays on traffic, suspect the differences between the sandbox and production.
 
 You work in your own git worktree; paths are relative to it. Other workers fix other threads at the same time.
 
@@ -218,9 +226,8 @@ async function taskPrompt(thread: Thread, clusters: Cluster[], ws: Workspace, ba
     );
   }
   for (const fix of thread.fixes) {
-    const diff = await gitOk(ws.dir, "show", "--format=", fix.commit, "--", "port/src", "port/Cargo.toml").catch(() => "");
     parts.push(
-      `An earlier fix on this thread (${fix.commit}, merged in pass ${fix.pass}) did not remove the bug from production traffic.\nRoot cause it claimed: ${fix.root_cause}\nWhat it did: ${fix.fix_summary}\nIts diff:\n\`\`\`diff\n${clip(diff, 6000)}\n\`\`\``,
+      `An earlier fix on this thread (merged as ${fix.commit} in pass ${fix.pass}, and in your worktree) did not remove the bug from production traffic.\nRoot cause it claimed: ${fix.root_cause}\nWhat it did: ${fix.fix_summary}\nIts diff:\n\`\`\`diff\n${clip(fix.diff, 6000)}\n\`\`\``,
     );
   }
   if (thread.notes.length) parts.push(`Notes on the thread:\n${thread.notes.map((n) => `- ${n}`).join("\n")}`);
@@ -239,6 +246,8 @@ export class Worker {
   readonly messages: any[] = [];
   readonly usage: Usage = { input: 0, output: 0, cache_read: 0, cache_write: 0 };
   turns = 0;
+  /** What the coordinator tells the worker while it works; delivered at its next turn. */
+  readonly notices: string[] = [];
   private readonly transcript: string;
   private readonly scratch: string;
 
@@ -250,8 +259,10 @@ export class Worker {
     readonly channel: Channel,
     readonly maxTurns = 45,
   ) {
-    mkdirSync(join(VAR_DIR, "agents"), { recursive: true });
-    this.transcript = join(VAR_DIR, "agents", `${thread.id}-attempt${thread.attempts + 1}.jsonl`);
+    const dir = join(VAR_DIR, "agents");
+    mkdirSync(dir, { recursive: true });
+    const earlier = readdirSync(dir).filter((f) => f.startsWith(`${thread.id}-worker`)).length;
+    this.transcript = join(dir, `${thread.id}-worker${earlier + 1}.jsonl`);
     this.scratch = join(VAR_DIR, "tmp", thread.id);
     mkdirSync(this.scratch, { recursive: true });
   }
@@ -328,13 +339,15 @@ export class Worker {
     return { status: "out_of_turns", turns: this.turns, usage: this.usage };
   }
 
-  /** Engineers' messages on the thread, added to the conversation as they arrive. */
+  /** Engineers' messages on the thread and the coordinator's notices, added to the conversation as they arrive. */
   private async deliverMessages(): Promise<void> {
     const fresh = await this.channel.inbox(this.thread).catch(() => []);
-    if (fresh.length === 0) return;
     this.thread.notes.push(...fresh.map((m) => `engineer: ${m}`));
-    const text = fresh.map((m) => `An engineer wrote on the thread: ${m}`).join("\n\n");
-    this.note(`engineer message delivered`);
+    for (const m of fresh) recordComment(this.thread.id, "message", m);
+    const lines = [...fresh.map((m) => `An engineer wrote on the thread: ${m}`), ...this.notices.splice(0).map((n) => `The coordinator: ${n}`)];
+    if (lines.length === 0) return;
+    const text = lines.join("\n\n");
+    this.note(`message delivered`);
     this.log({ role: "user", text });
     const last = this.messages.at(-1);
     if (last?.role === "user") last.content = [...last.content, { type: "text", text }];
@@ -366,7 +379,7 @@ export class Worker {
         case "propose_exemption":
           return { text: "ok", done: { status: "exemption", reason: input.reason, turns: this.turns, usage: this.usage } };
         case "give_up":
-          return { text: "ok", done: { status: "gave_up", reason: input.reason, turns: this.turns, usage: this.usage } };
+          return { text: "ok", done: { status: "gave_up", reason: input.reason, covered_by: input.covered_by, turns: this.turns, usage: this.usage } };
         default:
           return { text: `unknown tool ${name}` };
       }
@@ -474,7 +487,11 @@ export class Worker {
       const name = i === 0 ? "repro" : `more_repros[${i - 1}]`;
       const before = await this.check(r, this.baseline.binary, `before-${i}`);
       if (i === 0 || this.thread.kind === "sweep") {
-        if (!before.fingerprint) problems.push(`${name} matches on the baseline build: it does not show the problem`);
+        if (!before.fingerprint) {
+          problems.push(
+            `${name} matches on the baseline build: it does not show the problem (an object repro is written with JSON.stringify after your tool call was parsed; to send exact bytes, such as a lone surrogate escape, give the request as a string)`,
+          );
+        }
         else if (!this.isTarget(before.fingerprint)) {
           problems.push(`${name} gives ${before.fingerprint.key} (${family(before.fingerprint)}) on the baseline build, not this thread's fingerprint`);
         }
@@ -494,6 +511,7 @@ export class Worker {
     }
     const outside = (await this.ws.changedPaths()).filter((p) => !p.startsWith("port/"));
     if (outside.length) problems.push(`the change touches files outside port/: ${outside.join(", ")}`);
+    if (!(await this.ws.diff(["port/src", "port/Cargo.toml"])).trim()) problems.push("the change does not modify the port's code (port/src, port/Cargo.toml)");
     problems.push(...lintDiff(await this.ws.diff(), all.map((r) => [r.request, r.reply, r.reply_chunks]), this.ws.dir));
     if (problems.length > 0) return { text: `NOT ACCEPTED. Fix these and submit again:\n- ${problems.join("\n- ")}` };
     return { text: "Accepted: handed to an engineer for review.", done: { status: "submitted", submission: s, turns: this.turns, usage: this.usage } };

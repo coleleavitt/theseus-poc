@@ -126,6 +126,7 @@ const CHAT = [
   "Summarize the plot of Hamlet in one sentence.",
   "Translate 'good morning' into Japanese. Reply with the translation only.",
   "In one line: why is the sky blue?",
+  "Reply with three emoji for a Friday 🎉🎉🎉 and nothing else.",
 ];
 const TOOL_PROMPTS: [string[], string][] = [
   [["get_weather"], "What's the weather in São Paulo right now?"],
