@@ -10,7 +10,7 @@
 //                   [--auto-approve] [--github owner/repo [--reviewers a,b]] [--run <name>]
 //                   [--no-cutover] [--interval 45]
 //   bun run shadow  [--requests 80] [--seed 3000]           (one pass, no workers)
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { AGENT_MODEL, repros, Worker, type Submission, type WorkerOutcome } from "./agent.ts";
 import { GitHubChannel, LocalChannel, type Channel, type ReviewDecision } from "./channel.ts";
@@ -100,6 +100,16 @@ function loadState(run: string, head: string): State {
 
 function nextPass(): number {
   return existsSync(HISTORY) ? readFileSync(HISTORY, "utf8").split("\n").filter(Boolean).length + 1 : 1;
+}
+
+/** A pass that did not finish (the process died) did not happen: drop what it wrote, so resuming replays it cleanly. */
+function dropUnfinishedPass(pass: number): void {
+  const ledger = join(VAR_DIR, "ledger.jsonl");
+  if (existsSync(ledger)) {
+    const kept = readFileSync(ledger, "utf8").split("\n").filter((l) => l && JSON.parse(l).pass < pass);
+    writeFileSync(ledger, kept.map((l) => l + "\n").join(""));
+  }
+  rmSync(join(VAR_DIR, "records", `pass-${pass}.jsonl`), { force: true });
 }
 
 function pct(x: number): string {
@@ -546,15 +556,17 @@ class Harness {
       break;
     }
     const cover = outcome.covered_by ? this.threads[outcome.covered_by] : undefined;
+    // A fix that was rejected and then abandoned leaves its PR open.
+    if (t.pr) await this.channel.finishReview(t, false, `not merged: the worker ended (${outcome.status}).`);
     if (t.kind === "sweep" && outcome.status === "gave_up") {
       t.status = "closed";
-      await this.channel.close(t, `sweep found nothing to fix: ${outcome.reason}`);
-      this.event(`${t.id} sweep: nothing violates the rule`);
+      await this.channel.close(t, `sweep found nothing to fix (${cost()}): ${outcome.reason}`);
+      this.event(`${t.id} sweep: nothing violates the rule (${cost()})`);
     } else if (outcome.status === "gave_up" && cover && cover.id !== t.id && cover.fixes.length) {
       t.status = "closed";
       t.covered_by = cover.id;
-      await this.channel.close(t, `covered by ${cover.id}'s fix ${cover.fixes.at(-1)!.commit}, says the worker: ${outcome.reason} If the keys come back on a build with that fix, the thread reopens.`);
-      this.event(`${t.id} closed: covered by ${cover.id}`);
+      await this.channel.close(t, `covered by ${cover.id}'s fix ${cover.fixes.at(-1)!.commit}, says the worker (${cost()}): ${outcome.reason} If the keys come back on a build with that fix, the thread reopens.`);
+      this.event(`${t.id} closed: covered by ${cover.id} (${cost()})`);
     } else {
       t.attempts++;
       t.status = t.attempts >= this.opts.maxAttempts ? "stuck" : "open";
@@ -586,6 +598,7 @@ class Harness {
     if (!decision.approved) {
       await this.channel.finishReview(t, false, `not merged: ${decision.reason}`);
       t.status = "closed";
+      await this.channel.close(t, "the curated rules were not merged.");
       await ws.remove();
       return;
     }
@@ -593,6 +606,7 @@ class Harness {
     if (typeof merged === "string") throw new Error(`the curated rules do not merge: ${merged}`);
     await this.channel.finishReview(t, true, `rules and lints merged (${decision.reviewer}).`);
     t.status = "closed";
+    await this.channel.close(t, `${proposal.rules.length} rules and ${proposal.lints.length} lints merged.`);
     await ws.remove();
     this.event(`memory: ${proposal.rules.length} rules, ${proposal.lints.length} lints merged`);
     for (const rule of proposal.rules.filter((r) => !oldRules.includes(r))) {
@@ -717,6 +731,7 @@ export async function main(argv: string[], dispatch: boolean): Promise<void> {
     `thesus: traffic model ${TRAFFIC_MODEL}, worker model ${AGENT_MODEL}, ${opts.requests} requests per pass, ${opts.workers} workers, channel ${channel.name}${opts.autoApprove ? ", auto-approve" : ""}`,
   );
   const first = nextPass();
+  dropUnfinishedPass(first);
   for (let pass = first; pass < first + opts.passes; pass++) {
     const done = await h.pass(pass);
     if (done) break;
