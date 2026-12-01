@@ -47,7 +47,15 @@ pub fn resolve(body: &Value) -> Settings<'_> {
     Settings {
         model: body["model"].as_str().unwrap_or_default(),
         max_tokens: integer(body.get("max_tokens")).unwrap_or_default() as u64,
-        temperature: body.get("temperature").cloned(),
+        // Legacy overrides any client temperature to 1 when thinking is enabled
+        // (the model only accepts temperature 1 with extended thinking).
+        temperature: body.get("temperature").map(|t| {
+            if matches!(thinking, Some(Thinking::Enabled { .. })) {
+                Value::from(1)
+            } else {
+                t.clone()
+            }
+        }),
         thinking,
         stop_sequences: body.get("stop_sequences"),
         tool_choice: body.get("tool_choice").map(|choice| {
