@@ -1,0 +1,49 @@
+[
+  {
+    "thread": "T09",
+    "root_cause": "Legacy now validates an optional service_tier (\"auto\"/\"standard_only\") after stream and before tool_choice, and copies it into settings (after tool_choice, before stream) and the upstream body (after tool_choice, before stream); the port ignored the key, so the settings and upstream pieces came out shorter.",
+    "request": {
+      "model": "m",
+      "max_tokens": 5,
+      "temperature": 0.5,
+      "tools": [
+        {
+          "name": "t",
+          "description": "d",
+          "input_schema": {
+            "type": "object"
+          }
+        }
+      ],
+      "tool_choice": {
+        "type": "auto"
+      },
+      "service_tier": "auto",
+      "stream": false,
+      "messages": [
+        {
+          "role": "user",
+          "content": "hi"
+        }
+      ]
+    }
+  },
+  {
+    "thread": "T09",
+    "root_cause": "Legacy now validates an optional service_tier (\"auto\"/\"standard_only\") after stream and before tool_choice, and copies it into settings (after tool_choice, before stream) and the upstream body (after tool_choice, before stream); the port ignored the key, so the settings and upstream pieces came out shorter.",
+    "request": {
+      "model": "m",
+      "max_tokens": 5,
+      "tool_choice": {
+        "type": "bad"
+      },
+      "service_tier": null,
+      "messages": [
+        {
+          "role": "user",
+          "content": "hi"
+        }
+      ]
+    }
+  }
+]

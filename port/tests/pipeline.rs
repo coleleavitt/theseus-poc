@@ -195,6 +195,43 @@ fn rejects_a_stream_that_is_not_a_boolean() {
 }
 
 #[test]
+fn service_tier_goes_between_tool_choice_and_stream() {
+    let steps = pre(
+        br#"{"model":"m","max_tokens":5,"temperature":0.5,"tools":[{"name":"t","description":"d","input_schema":{"type":"object"}}],"tool_choice":{"type":"auto"},"service_tier":"auto","stream":false,"messages":[{"role":"user","content":"hi"}]}"#,
+        &sandbox(),
+    );
+    assert_eq!(
+        piece(&steps, "resolve_settings", "settings"),
+        r#"{"model":"m","max_tokens":5,"temperature":0.5,"tool_choice":{"type":"auto"},"service_tier":"auto","stream":false}"#
+    );
+    assert_eq!(
+        piece(&steps, "upstream", "body"),
+        r#"{"model":"m","max_tokens":5,"tools":[{"name":"t","description":"d","input_schema":{"type":"object"}}],"messages":[{"role":"user","content":[{"type":"text","text":"hi"}]}],"temperature":0.5,"tool_choice":{"type":"auto"},"service_tier":"auto","stream":true}"#
+    );
+}
+
+#[test]
+fn rejects_a_service_tier_that_is_not_known() {
+    let error = r#"{"type":"error","error":{"type":"invalid_request_error","message":"service_tier: expected 'auto' or 'standard_only'"}}"#;
+    for tier in ["null", r#""Auto""#, r#""priority""#, "1", "true", "{}", "[]"] {
+        let request = format!(
+            r#"{{"model":"m","max_tokens":5,"service_tier":{tier},"tool_choice":{{"type":"bad"}},"messages":[{{"role":"user","content":"hi"}}]}}"#
+        );
+        let steps = pre(request.as_bytes(), &sandbox());
+        assert_eq!(names(&steps), ["validate"]);
+        assert_eq!(piece(&steps, "validate", "verdict"), error);
+    }
+    let steps = pre(
+        br#"{"model":"m","max_tokens":5,"stream":1,"service_tier":"x","messages":[{"role":"user","content":"hi"}]}"#,
+        &sandbox(),
+    );
+    assert_eq!(
+        piece(&steps, "validate", "verdict"),
+        r#"{"type":"error","error":{"type":"invalid_request_error","message":"stream: expected a boolean"}}"#
+    );
+}
+
+#[test]
 fn keeps_max_tokens_below_the_limit() {
     let steps = pre(br#"{"model":"claude-haiku-4-5","max_tokens":1024.0,"stream":false,"messages":[{"role":"user","content":"hi"}]}"#, &sandbox());
     assert_same(piece(&steps, "resolve_settings", "settings"),
