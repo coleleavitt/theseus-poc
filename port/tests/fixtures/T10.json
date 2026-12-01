@@ -1,0 +1,39 @@
+[
+  {
+    "thread": "T10",
+    "root_cause": "Legacy now validates top-level service_tier (only \"auto\"/\"standard_only\", any other present value incl. null rejected after the stream check) and copies it into settings and the upstream body after tool_choice, while the port ignored the field.",
+    "request": {
+      "model": "claude-x",
+      "max_tokens": 100,
+      "messages": [
+        {
+          "role": "user",
+          "content": "hi"
+        }
+      ],
+      "service_tier": "auto",
+      "tool_choice": {
+        "type": "auto"
+      },
+      "stream": false
+    }
+  },
+  {
+    "thread": "T10",
+    "root_cause": "Legacy now validates top-level service_tier (only \"auto\"/\"standard_only\", any other present value incl. null rejected after the stream check) and copies it into settings and the upstream body after tool_choice, while the port ignored the field.",
+    "request": {
+      "model": "claude-x",
+      "max_tokens": 100,
+      "messages": [
+        {
+          "role": "user",
+          "content": "hi"
+        }
+      ],
+      "service_tier": null,
+      "tool_choice": {
+        "type": "bogus"
+      }
+    }
+  }
+]

@@ -164,6 +164,12 @@ pub fn validate(body: &Value) -> Result<(), String> {
     if body.get("stream").is_some_and(|stream| !stream.is_boolean()) {
         return Err("stream: expected a boolean".into());
     }
+    if body
+        .get("service_tier")
+        .is_some_and(|tier| tier.as_str() != Some("auto") && tier.as_str() != Some("standard_only"))
+    {
+        return Err("service_tier: expected 'auto' or 'standard_only'".into());
+    }
     if let Some(choice) = body.get("tool_choice") {
         let kind = choice.get("type").and_then(Value::as_str);
         if !choice.is_object() || !kind.is_some_and(|k| TOOL_CHOICE_TYPES.contains(&k)) {

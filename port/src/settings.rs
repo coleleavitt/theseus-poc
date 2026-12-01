@@ -18,6 +18,8 @@ pub struct Settings<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tool_choice: Option<ToolChoice<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub service_tier: Option<&'a Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub stream: Option<bool>,
 }
 
@@ -64,6 +66,7 @@ pub fn resolve(body: &Value) -> Settings<'_> {
                 name: if kind == "tool" { choice.get("name") } else { None },
             }
         }),
+        service_tier: body.get("service_tier"),
         stream: body.get("stream").and_then(Value::as_bool),
     }
 }

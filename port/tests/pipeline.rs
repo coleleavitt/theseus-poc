@@ -195,6 +195,37 @@ fn rejects_a_stream_that_is_not_a_boolean() {
 }
 
 #[test]
+fn service_tier_goes_after_tool_choice_in_settings_and_upstream() {
+    let steps = pre(
+        br#"{"model":"claude-x","max_tokens":100,"messages":[{"role":"user","content":"hi"}],"service_tier":"auto","tool_choice":{"type":"auto"},"stream":false}"#,
+        &sandbox(),
+    );
+    assert_eq!(
+        piece(&steps, "resolve_settings", "settings"),
+        r#"{"model":"claude-x","max_tokens":100,"tool_choice":{"type":"auto"},"service_tier":"auto","stream":false}"#
+    );
+    assert_eq!(
+        piece(&steps, "upstream", "body"),
+        r#"{"model":"claude-x","max_tokens":100,"messages":[{"role":"user","content":[{"type":"text","text":"hi"}]}],"tool_choice":{"type":"auto"},"service_tier":"auto","stream":true}"#
+    );
+}
+
+#[test]
+fn rejects_an_invalid_service_tier_before_tool_choice() {
+    for tier in [r#""Auto""#, r#""""#, "null", "1", "true", "{}"] {
+        let request = format!(
+            r#"{{"model":"m","max_tokens":5,"service_tier":{tier},"tool_choice":{{"type":"bogus"}},"messages":[{{"role":"user","content":"hi"}}]}}"#
+        );
+        let steps = pre(request.as_bytes(), &sandbox());
+        assert_eq!(names(&steps), ["validate"]);
+        assert_eq!(
+            piece(&steps, "validate", "verdict"),
+            r#"{"type":"error","error":{"type":"invalid_request_error","message":"service_tier: expected 'auto' or 'standard_only'"}}"#
+        );
+    }
+}
+
+#[test]
 fn keeps_max_tokens_below_the_limit() {
     let steps = pre(br#"{"model":"claude-haiku-4-5","max_tokens":1024.0,"stream":false,"messages":[{"role":"user","content":"hi"}]}"#, &sandbox());
     assert_same(piece(&steps, "resolve_settings", "settings"),
