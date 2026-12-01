@@ -366,6 +366,26 @@ fn tool_use_input_is_ascii_escaped() {
 }
 
 #[test]
+fn tools_keep_the_request_key_order() {
+    let steps = pre(
+        br#"{"model":"claude-3-5-sonnet","max_tokens":100,"messages":[{"role":"user","content":"hi"}],"tools":[{"name":"get_weather","description":"Get weather","input_schema":{"type":"object","properties":{"zip":{"type":"string"},"city":{"type":"string"}},"required":["zip"]}}]}"#,
+        &sandbox(),
+    );
+    assert_eq!(
+        piece(&steps, "build_prompt", "tools"),
+        r#"[{"name":"get_weather","description":"Get weather","input_schema":{"type":"object","properties":{"zip":{"type":"string"},"city":{"type":"string"}},"required":["zip"]}}]"#
+    );
+    assert_eq!(
+        piece(&steps, "tokenize", "estimate"),
+        r#"{"system":1,"tools":52,"messages":18,"total":71}"#
+    );
+    assert_eq!(
+        piece(&steps, "upstream", "body"),
+        r#"{"model":"claude-3-5-sonnet","max_tokens":100,"tools":[{"name":"get_weather","description":"Get weather","input_schema":{"type":"object","properties":{"zip":{"type":"string"},"city":{"type":"string"}},"required":["zip"]}}],"messages":[{"role":"user","content":[{"type":"text","text":"hi"}]}],"stream":true}"#
+    );
+}
+
+#[test]
 fn usage_sums_billable_input() {
     let steps = reply(&[(
         "message_start",
