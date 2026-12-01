@@ -191,7 +191,7 @@ as covered by another fix. The 10 workers whose fixes merged took 133 turns,
 19 minutes and 2.28M input tokens (88% cached); 22 workers ran in all.
 
 Checked outside the harness on the final port: my private fuzz, 37,588 cases
-over three seeds, 0 differences; `cargo test` 43 tests and the 17 regression
+over three seeds, 0 differences; `cargo test` (43 tests) and the 13 regression
 fixtures pass; `bun run drift-check` over the run's 33 commits finds nothing;
 the billing ledger holds 1,605 requests, each billed once (1,515 served by
 legacy, 90 by the port).
