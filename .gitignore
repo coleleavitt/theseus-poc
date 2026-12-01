@@ -1,0 +1,8 @@
+/.build/
+__pycache__/
+/logs/*
+!/logs/.gitignore
+!/target/
+!/target/Cargo.toml
+!/target/src/
+!/target/src/**
