@@ -138,12 +138,11 @@ async function merge(thread: Thread, s: Submission, reviewer: string, pass: numb
   writeFileSync(join(FIXTURES_DIR, `${thread.key}.json`), JSON.stringify(fixture, null, 2) + "\n");
   appendToAgentsMd("## Fixes so far", `- \`${thread.key}\` (${thread.fingerprint.step} / ${thread.fingerprint.piece}): ${s.root_cause}`);
   await git("add", "-A", "--", "port", "AGENTS.md");
-  const title = s.fix_summary.split("\n")[0]!.replace(/\.$/, "").slice(0, 72);
   await git(
     "commit",
     "--quiet",
     "-m",
-    `port: ${title}`,
+    `port: ${s.title.replace(/\.$/, "").slice(0, 72)}`,
     "-m",
     `${s.fix_summary}\n\nRoot cause: ${s.root_cause}\nFingerprint: ${thread.key} (${thread.fingerprint.step} / ${thread.fingerprint.piece} / ${thread.fingerprint.relation})\nRegression fixture: port/tests/fixtures/${thread.key}.json\nReviewed-by: ${reviewer}`,
   );
@@ -162,10 +161,15 @@ async function dispatch(thread: Thread, cluster: Cluster, baseline: { id: string
   threadLog(thread.key, "coordinator", `assigned a worker (${AGENT_MODEL}, attempt ${thread.attempts + 1}) on build ${baseline.id}.`);
   console.log(`\n  dispatch: worker on ${thread.key} (${cluster.fingerprint.step} / ${cluster.fingerprint.piece}), ${AGENT_MODEL}`);
   const worker = new Worker(thread, cluster, baseline);
+  const started = Date.now();
+  const cost = () => {
+    const u = worker.usage;
+    return `${worker.turns} turns, ${((Date.now() - started) / 1000).toFixed(0)} s, ${u.input + u.cache_read + u.cache_write} input tokens (${u.cache_read} cached), ${u.output} output`;
+  };
   let outcome: WorkerOutcome = await worker.start();
   for (let round = 0; outcome.status === "submitted" && round < 2; round++) {
     const s = outcome.submission!;
-    threadLog(thread.key, "worker", `submitted after ${outcome.turns} turns.\n\nRoot cause: ${s.root_cause}\n\nFix: ${s.fix_summary}`);
+    threadLog(thread.key, "worker", `submitted (${cost()}).\n\nRoot cause: ${s.root_cause}\n\nFix: ${s.fix_summary}`);
     const outside = await outsideChanges();
     const diff = await portDiff();
     const decision = outside.length
@@ -173,10 +177,11 @@ async function dispatch(thread: Thread, cluster: Cluster, baseline: { id: string
       : engineerReview(diff, `Thread ${thread.key}\nRoot cause: ${s.root_cause}\nFix: ${s.fix_summary}`, opts.autoApprove);
     if (decision.approved) {
       await merge(thread, s, decision.reviewer, pass);
-      return `fixed ${thread.key} in ${outcome.turns} turns (${thread.commit})`;
+      return `fixed ${thread.key} (${thread.commit}): ${cost()}`;
     }
     threadLog(thread.key, decision.reviewer, `rejected: ${decision.reason}`);
     appendToAgentsMd("## Rules learned from review", `- ${decision.reason}`);
+    console.log(`  review: rejected (${decision.reason}); rule added to AGENTS.md, worker continues`);
     outcome = await worker.run(`An engineer rejected your fix: ${decision.reason}\nThe rule is now in AGENTS.md. Address it, then submit again.`);
   }
   thread.attempts++;
@@ -185,7 +190,7 @@ async function dispatch(thread: Thread, cluster: Cluster, baseline: { id: string
   await discardPortChanges();
   thread.status = thread.attempts >= opts.maxAttempts ? "stuck" : "open";
   threadLog(thread.key, "coordinator", `worker ended without a merged fix (${outcome.status}${outcome.reason ? `: ${outcome.reason}` : ""}); its diff is in var/agents/. Thread ${thread.status}.`);
-  return `worker on ${thread.key} failed (${outcome.status})`;
+  return `worker on ${thread.key} failed (${outcome.status}): ${cost()}`;
 }
 
 export async function main(argv: string[], workers: boolean): Promise<void> {
