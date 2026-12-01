@@ -27,12 +27,14 @@ impl Estimate {
     }
 
     /// The error message when the prompt does not fit in `window` tokens.
-    pub fn problem(&self, window: Option<f64>) -> Option<String> {
-        let window = window.filter(|&window| self.total as f64 > window)?;
+    /// `window` is the config's value as written: `total > window` converts
+    /// it with ToNumber, and the message writes it with `String(window)`.
+    pub fn problem(&self, window: Option<&serde_json::Value>) -> Option<String> {
+        let window = window.filter(|&window| self.total as f64 > js::to_number(window))?;
         Some(format!(
             "prompt is too long: {} tokens > {} maximum",
             self.total,
-            js::number_to_string(window)
+            js::to_string(&js::Js::Json(window.clone()))
         ))
     }
 }

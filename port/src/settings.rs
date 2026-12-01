@@ -4,6 +4,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::config::Config;
+use crate::js;
 use crate::validate::integer;
 
 #[derive(Debug, Serialize)]
@@ -46,7 +47,9 @@ pub fn resolve<'a>(body: &'a Value, config: &Config) -> Settings<'a> {
     // Clients may ask for more output than the model allows; the legacy
     // service lowers it to the model's limit rather than reject the request.
     let max_tokens = match config.model(model).and_then(|m| m.max_output_tokens) {
-        Some(limit) => max_tokens.min(limit),
+        // Math.min converts the limit with ToNumber: null is 0, "64000" is
+        // 64000, and anything NaN makes the result NaN (written as null).
+        Some(limit) => js::min(max_tokens, js::to_number(limit)),
         None => max_tokens,
     };
     let thinking_enabled = body.get("thinking").and_then(|t| t.get("type")).and_then(Value::as_str) == Some("enabled");

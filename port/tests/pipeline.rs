@@ -324,6 +324,73 @@ fn rejects_a_prompt_over_a_context_window_written_as_a_float() {
     );
 }
 
+fn config(text: &str) -> Config {
+    serde_json::from_str(text).unwrap()
+}
+
+const HI: &[u8] = br#"{"model":"claude-haiku-4-5","max_tokens":100000,"messages":[{"role":"user","content":"hi"}]}"#;
+
+#[test]
+fn lowers_max_tokens_to_a_limit_written_as_a_string() {
+    let steps = pre(
+        HI,
+        &config(r#"{"models":{"claude-haiku-4-5":{"max_output_tokens":"64000","context_window":"200000"}}}"#),
+    );
+    assert_eq!(
+        piece(&steps, "resolve_settings", "settings"),
+        r#"{"model":"claude-haiku-4-5","max_tokens":64000}"#
+    );
+    assert_eq!(piece(&steps, "tokenize", "verdict"), "ok");
+    assert_eq!(
+        piece(&steps, "upstream", "body"),
+        r#"{"model":"claude-haiku-4-5","max_tokens":64000,"messages":[{"role":"user","content":[{"type":"text","text":"hi"}]}],"stream":true}"#
+    );
+}
+
+#[test]
+fn null_limits_act_as_zero() {
+    let steps = pre(
+        HI,
+        &config(r#"{"models":{"claude-haiku-4-5":{"max_output_tokens":null,"context_window":null}}}"#),
+    );
+    assert_eq!(
+        piece(&steps, "resolve_settings", "settings"),
+        r#"{"model":"claude-haiku-4-5","max_tokens":0}"#
+    );
+    assert_eq!(
+        piece(&steps, "tokenize", "verdict"),
+        r#"{"type":"error","error":{"type":"invalid_request_error","message":"prompt is too long: 20 tokens > null maximum"}}"#
+    );
+}
+
+#[test]
+fn limits_that_are_not_numbers_follow_to_number() {
+    // "64k" is NaN, so Math.min gives NaN (written null); [5] is 5 for `>`
+    // and "5" in the message.
+    let steps = pre(
+        HI,
+        &config(r#"{"models":{"claude-haiku-4-5":{"max_output_tokens":"64k","context_window":[5]}}}"#),
+    );
+    assert_eq!(
+        piece(&steps, "resolve_settings", "settings"),
+        r#"{"model":"claude-haiku-4-5","max_tokens":null}"#
+    );
+    assert_eq!(
+        piece(&steps, "tokenize", "verdict"),
+        r#"{"type":"error","error":{"type":"invalid_request_error","message":"prompt is too long: 20 tokens > 5 maximum"}}"#
+    );
+    // Hex strings are numbers; an object window is NaN and never too small.
+    let steps = pre(
+        HI,
+        &config(r#"{"models":{"claude-haiku-4-5":{"max_output_tokens":" 0x10 ","context_window":{}}}}"#),
+    );
+    assert_eq!(
+        piece(&steps, "resolve_settings", "settings"),
+        r#"{"model":"claude-haiku-4-5","max_tokens":16}"#
+    );
+    assert_eq!(piece(&steps, "tokenize", "verdict"), "ok");
+}
+
 #[test]
 fn leaves_max_tokens_of_a_model_the_config_does_not_name() {
     let steps = pre(

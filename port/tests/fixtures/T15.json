@@ -1,0 +1,52 @@
+[
+  {
+    "thread": "T15",
+    "root_cause": "Deployment configs whose max_output_tokens/context_window are not JSON numbers (null, \"64000\", \"0x10\", [5], \"64k\"): legacy only checks for undefined and then applies Math.min / `>` / String() with ToNumber semantics, while the port's as_f64 read turned every non-number into \"no limit\", so max_tokens stayed unclamped and the context check never fired.",
+    "request": {
+      "model": "claude-haiku-4-5",
+      "max_tokens": 100000,
+      "messages": [
+        {
+          "role": "user",
+          "content": "hi"
+        }
+      ]
+    },
+    "config": {
+      "models": {
+        "claude-haiku-4-5": {
+          "max_output_tokens": "64000",
+          "context_window": 200000
+        }
+      }
+    }
+  },
+  {
+    "thread": "T15",
+    "root_cause": "Deployment configs whose max_output_tokens/context_window are not JSON numbers (null, \"64000\", \"0x10\", [5], \"64k\"): legacy only checks for undefined and then applies Math.min / `>` / String() with ToNumber semantics, while the port's as_f64 read turned every non-number into \"no limit\", so max_tokens stayed unclamped and the context check never fired.",
+    "request": "{\"model\": \"claude-haiku-4-5\", \"max_tokens\": 100000, \"messages\": [{\"role\": \"user\", \"content\": \"hi\"}]}",
+    "config": {
+      "models": {
+        "claude-haiku-4-5": {
+          "max_output_tokens": null,
+          "context_window": null
+        }
+      }
+    }
+  },
+  {
+    "thread": "T15",
+    "root_cause": "Deployment configs whose max_output_tokens/context_window are not JSON numbers (null, \"64000\", \"0x10\", [5], \"64k\"): legacy only checks for undefined and then applies Math.min / `>` / String() with ToNumber semantics, while the port's as_f64 read turned every non-number into \"no limit\", so max_tokens stayed unclamped and the context check never fired.",
+    "request": "{\"model\": \"claude-haiku-4-5\", \"max_tokens\": 100000, \"messages\": [{\"role\": \"user\", \"content\": \"hi\"}]}",
+    "config": {
+      "models": {
+        "claude-haiku-4-5": {
+          "max_output_tokens": "64k",
+          "context_window": [
+            5
+          ]
+        }
+      }
+    }
+  }
+]

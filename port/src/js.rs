@@ -124,6 +124,106 @@ pub fn number(n: &serde_json::Number) -> f64 {
     n.as_str().parse().expect("a JSON number is a float literal")
 }
 
+/// `Number(value)` (ToNumber) of a JSON value: null is 0, booleans 0 or 1,
+/// strings and arrays go through their string form, objects are NaN.
+pub fn to_number(value: &Value) -> f64 {
+    match value {
+        Value::Null => 0.0,
+        Value::Bool(b) => f64::from(u8::from(*b)),
+        Value::Number(n) => number(n),
+        Value::String(s) => string_to_number(s),
+        Value::Array(_) => string_to_number(&json_to_string(value)),
+        Value::Object(_) => f64::NAN,
+    }
+}
+
+/// ToNumber of a string (StringToNumber): trimmed, empty is 0, a decimal
+/// literal, `Infinity` with an optional sign, or an unsigned `0x`/`0o`/`0b`
+/// integer; anything else is NaN.
+pub fn string_to_number(s: &str) -> f64 {
+    let s = trim(s);
+    if s.is_empty() {
+        return 0.0;
+    }
+    for (prefix, radix) in [("0x", 16), ("0X", 16), ("0o", 8), ("0O", 8), ("0b", 2), ("0B", 2)] {
+        if let Some(digits) = s.strip_prefix(prefix) {
+            if digits.is_empty() || !digits.chars().all(|c| c.is_digit(radix)) {
+                return f64::NAN;
+            }
+            return radix_integer(digits, radix);
+        }
+    }
+    let (sign, unsigned) = match s.as_bytes()[0] {
+        b'+' => (1.0, &s[1..]),
+        b'-' => (-1.0, &s[1..]),
+        _ => (1.0, s),
+    };
+    if unsigned == "Infinity" {
+        return sign * f64::INFINITY;
+    }
+    if !decimal_literal(unsigned) {
+        return f64::NAN;
+    }
+    sign * unsigned.parse::<f64>().unwrap_or(f64::NAN)
+}
+
+/// Whether `s` is an unsigned StrDecimalLiteral other than `Infinity`:
+/// `digits [. digits?]` or `. digits`, then an optional exponent.
+fn decimal_literal(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    let digits = |from: usize| bytes[from..].iter().take_while(|b| b.is_ascii_digit()).count();
+    let int = digits(0);
+    let mut i = int;
+    let mut frac = 0;
+    if bytes.get(i) == Some(&b'.') {
+        frac = digits(i + 1);
+        i += 1 + frac;
+    }
+    if int == 0 && frac == 0 {
+        return false;
+    }
+    if matches!(bytes.get(i), Some(b'e' | b'E')) {
+        i += 1;
+        if matches!(bytes.get(i), Some(b'+' | b'-')) {
+            i += 1;
+        }
+        let exp = digits(i);
+        if exp == 0 {
+            return false;
+        }
+        i += exp;
+    }
+    i == bytes.len()
+}
+
+/// An unsigned integer in `radix`, rounded to the nearest double.
+fn radix_integer(digits: &str, radix: u32) -> f64 {
+    let mut exact: u128 = 0;
+    for (i, c) in digits.chars().enumerate() {
+        let d = c.to_digit(radix).expect("checked digit");
+        match exact.checked_mul(u128::from(radix)).and_then(|n| n.checked_add(u128::from(d))) {
+            Some(n) => exact = n,
+            None => {
+                // Beyond 128 bits: scale the rest (rounding is approximate there).
+                let rest = digits.len() - i;
+                return exact as f64 * f64::from(radix).powi(rest as i32);
+            }
+        }
+    }
+    exact as f64
+}
+
+/// `Math.min(a, b)`: NaN if either is NaN, and -0 below +0.
+pub fn min(a: f64, b: f64) -> f64 {
+    if a.is_nan() || b.is_nan() {
+        f64::NAN
+    } else if a == 0.0 && b == 0.0 {
+        if a.is_sign_negative() { a } else { b }
+    } else {
+        a.min(b)
+    }
+}
+
 /// `Number.prototype.toString()`.
 pub fn number_to_string(n: f64) -> String {
     ryu_js::Buffer::new().format(n).to_owned()
