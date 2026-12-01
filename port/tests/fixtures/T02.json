@@ -1,0 +1,21 @@
+[
+  {
+    "thread": "T02",
+    "root_cause": "Requests with thinking.type \"enabled\" plus a temperature get temperature overridden to 1 by legacy resolveSettings, but the port copied the client's temperature verbatim (e.g. 0.7, 2 bytes longer).",
+    "request": {
+      "model": "claude-sonnet-4-5",
+      "max_tokens": 4096,
+      "temperature": 0.7,
+      "thinking": {
+        "type": "enabled",
+        "budget_tokens": 2048
+      },
+      "messages": [
+        {
+          "role": "user",
+          "content": "hi"
+        }
+      ]
+    }
+  }
+]

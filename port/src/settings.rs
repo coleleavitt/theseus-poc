@@ -50,7 +50,11 @@ pub fn resolve(body: &Value) -> Settings<'_> {
     Settings {
         model,
         max_tokens,
-        temperature: body.get("temperature").cloned(),
+        // The model only accepts temperature 1 with extended thinking; the
+        // legacy service overrides the client's temperature rather than reject.
+        temperature: body
+            .get("temperature")
+            .map(|t| if thinking_enabled { Value::from(1) } else { t.clone() }),
         thinking,
         stop_sequences: body.get("stop_sequences"),
         tool_choice: body.get("tool_choice").map(|choice| {
