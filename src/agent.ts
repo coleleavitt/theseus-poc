@@ -15,6 +15,7 @@ export const AGENT_MODEL = process.env.THESUS_AGENT_MODEL ?? "claude-opus-5-5";
 const MAX_RESULT = 14_000;
 
 export interface Submission {
+  title: string;
   root_cause: string;
   fix_summary: string;
   repro_request: unknown;
@@ -100,12 +101,13 @@ const TOOLS = [
     input_schema: {
       type: "object",
       properties: {
+        title: { type: "string", description: "Commit subject: imperative, at most 60 characters." },
         root_cause: { type: "string", description: "One sentence: which inputs diverge and why." },
         fix_summary: { type: "string" },
         repro_request: { description: "The request that reproduces the target fingerprint." },
         repro_reply: { description: "The model reply the repro needs (output-step fingerprints)." },
       },
-      required: ["root_cause", "fix_summary", "repro_request"],
+      required: ["title", "root_cause", "fix_summary", "repro_request"],
     },
   },
   {
