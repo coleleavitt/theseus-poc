@@ -1,0 +1,5 @@
+{"pass":1,"build":"eed96e5f87","total":40,"compared":40,"matched":14,"diffs":26,"errors":0,"modelCalls":14,"matchRate":0.35,"clusters":[["7f61c7577c",10],["41cb418c28",10],["150f38f960",6]],"closed":[],"action":"fixed 7f61c7577c in 10 turns (4744c38)"}
+{"pass":2,"build":"b5f20ee960","total":40,"compared":40,"matched":22,"diffs":18,"errors":0,"modelCalls":11,"matchRate":0.55,"clusters":[["41cb418c28",13],["150f38f960",5]],"closed":["7f61c7577c"],"action":"fixed 41cb418c28 in 10 turns (0fec06e)"}
+{"pass":3,"build":"b4dd6b6948","total":40,"compared":40,"matched":23,"diffs":17,"errors":0,"modelCalls":32,"matchRate":0.575,"clusters":[["44f92214f8",13],["150f38f960",4]],"closed":["41cb418c28"],"action":"fixed 44f92214f8 in 9 turns (7e379ee)"}
+{"pass":4,"build":"0fbf1c331d","total":40,"compared":40,"matched":37,"diffs":3,"errors":0,"modelCalls":34,"matchRate":0.925,"clusters":[["150f38f960",3]],"closed":["44f92214f8"],"action":"fixed 150f38f960 in 7 turns (9f8a358)"}
+{"pass":5,"build":"a69b45dca4","total":40,"compared":40,"matched":40,"diffs":0,"errors":0,"modelCalls":34,"matchRate":1,"clusters":[],"closed":["150f38f960"],"action":"none"}

@@ -55,10 +55,55 @@ in. The worker is told none of this; it gets one fingerprint at a time.
    `temperature` to 1 when thinking is on; the port passes the client's value
    through. Only the thinking + temperature stratum.
 
+## Results
+
+`runs/2026-12-01-run1-seed1000/` is a complete unattended run (`bun run
+harness --auto-approve`, seed 1000, 40 requests per pass, Haiku 4.5 as the
+traffic model, Opus 5.5 as the worker). The whole run took about two and a
+half minutes.
+
+| pass | build | match | clusters | action |
+|---:|---|---:|---:|---|
+| 1 | eed96e5f87 | 35.0% (14/40) | 3 | worker fixed `7f61c7577c` validate / verdict in 10 turns |
+| 2 | b5f20ee960 | 55.0% (22/40) | 2 | worker fixed `41cb418c28` build_prompt / tools in 10 turns |
+| 3 | b4dd6b6948 | 57.5% (23/40) | 2 | worker fixed `44f92214f8` process_output / content[tool_use] in 9 turns |
+| 4 | 0fbf1c331d | 92.5% (37/40) | 1 | worker fixed `150f38f960` resolve_settings / settings in 7 turns |
+| 5 | a69b45dca4 | 100.0% (40/40) | 0 | converged; every thread closed by the outer loop |
+
+What the run shows:
+
+- **The tests lied, as in the article.** The port's own `cargo test` passed
+  from the first commit, while live parity was 35%.
+- **Fingerprints were enough.** Each worker got only the text-free
+  fingerprint and its cluster statistics. It reproduced the fingerprint with a
+  synthetic input in one or two `local_check` calls. For example, the first
+  worker's first repro was a request with `max_tokens: 0`.
+- **Masking.** The tool-input escaping bug (`44f92214f8`) was invisible until
+  the key-order fix landed. It then appeared at once as a third of the traffic.
+- **Two symptoms, one root cause.** Validation errors and tool schemas both
+  came from sorted `serde_json` maps. The first worker fixed only the error
+  body (with structs). The second found the general cause and enabled
+  `preserve_order`. It also copied a JavaScript detail the seeded bug did not
+  need: integer-like keys are enumerated first after `JSON.parse`.
+- **Independent check.** A private fuzz set of 1,511 requests and replies,
+  which the workers never saw, has 0 differences against the final port.
+  The set covers edge cases outside the traffic mix: integral floats, DEL,
+  U+2028, duplicate keys and integer-like keys.
+
+Each thread log (`threads/<key>.md`) reads like the article's Slack thread:
+opened by the coordinator, assigned, the worker's root cause and fix, the
+merge, and the outer loop closing it. `records/` shows what production keeps
+per request (feature flags and a fingerprint, never text), and `agents/` has
+each worker's tool calls.
+
 ## Run it
 
+`package.json` takes `@coleleavitt/anthropic-napi` from a local `file:` path
+(`~/RustProjects/active/anthropic/anthropic-napi`); point it at your checkout
+of anthropic-rs.
+
 ```sh
-bun install                     # links @coleleavitt/anthropic-napi from the anthropic repo
+bun install                     # copies the napi addon into node_modules
 bun run shadow                  # one shadow pass, clusters, no workers
 bun run harness --auto-approve  # the whole loop until convergence (drop --auto-approve to review each PR yourself)
 bun run local-check repro.json [reply.json] [--build baseline|current|<id>]
@@ -70,8 +115,9 @@ Options: `--passes N` (8), `--requests N` per pass (40), `--seed N`,
 a fix counts as verified, 3), `--clean-passes N` (1), `--max-attempts N` (2).
 `THESUS_AGENT_MODEL` (default `claude-opus-5-5`) and `THESUS_TRAFFIC_MODEL`
 (default `claude-haiku-4-5`) pick the models. State lives in `var/`
-(records, threads, builds by content hash, worker transcripts); delete it to
-start over, and `git reset --hard <first commit>` to put the bugs back.
+(records, threads, builds by content hash, worker transcripts). To start over
+with the bugs back in place, check out the first commit (`020857f`) and
+delete `var/`.
 
 Requests are shaped like Claude Code's (billing block, identity block,
 Claude Code betas and user agent), which OAuth tokens need for the Sonnet and
