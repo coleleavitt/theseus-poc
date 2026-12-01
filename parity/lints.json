@@ -1,1 +1,7 @@
-[]
+[
+  {
+    "pattern": "(?<!fn\\s+)\\bassert_same!?\\s*\\(",
+    "paths": "port/tests/",
+    "message": "Don't use assert_same in new tests. It compares parsed JSON, so it cannot catch key order or escaping differences. Pin the exact legacy bytes with assert_eq! on the text instead."
+  }
+]

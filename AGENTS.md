@@ -17,10 +17,11 @@ which an engineer approves.
   workaround; an engineer decides.
 
 ## Rules learned from review
+- Every fix needs a test in port/tests/pipeline.rs that fails on the old code. It must pin the exact legacy bytes with assert_eq! on the output text, because reviewers reject fixes that nothing pins.
+- Test every behavior your change touches, not just the main one. Example: if you also change how config is read (such as limits written as 64000.0 read with as_f64), add a test for that path too, because untested halves of a change get rejected.
+- Build the test from a request in the thread's own stratum (for example, a tool_choice request for a tool_choice thread), so the test exercises the bug that was reported.
+- Do not use assert_same in new tests. It compares parsed JSON values, so it cannot see key order or escaping differences, and those are the bugs this port has.
+- Before opening a PR, check whether another thread or PR already fixes the same bug. Drift review can open the same thread twice after a harness restart, and one bug can show up in two threads. If another thread already covers it, call give_up with covered_by <that thread> instead of merging a duplicate.
+- Pass repro_request, and the request argument of local_check, as a JSON string holding the raw request text, not as an object. Inside an object, escapes such as a lone \ud800 become U+FFFD before the harness sees them, so the baseline has nothing to show. Run local_check first.
 
 ## Notes from review
-- T02: The fix is right, but it has no test that fails on the old code. Add a test to port/tests/pipeline.rs that pins the exact legacy bytes of the settings piece with assert_eq! on the text. Do not use assert_same in new tests: it compares parsed JSON values, so it cannot catch key order or escaping differences, which are exactly the bugs this port has.
-- T03: Right fix, same gap as the T02 review: there is no test that fails on the old code. Pin the exact legacy bytes of the tools piece in port/tests/pipeline.rs with assert_eq! on the text. The bug is key order, which assert_same cannot see.
-- T01: Right fix, and it is the same change as PR #20 (T03): one bug in two threads. Same gap as the T02 review, too: add a test to port/tests/pipeline.rs that pins the exact legacy bytes with assert_eq! on the text, using a tool_choice request, which is this thread's stratum. assert_same cannot see key order.
-- T10: This duplicates T09 (PR #23, approved): the drift review opened this thread a second time after the harness restarted. Don't merge it: call give_up with covered_by T09.
-- T05: The clamp is right and pinned. The other half of the change, reading config limits with as_f64, has no test. Add one that builds a Config whose limits are written as 64000.0 and 200000.0 and pins the exact settings bytes for an over-limit request, plus the tokenize verdict for a prompt over a 200000.0 window. Every behavior a change touches needs a test that fails without it.
