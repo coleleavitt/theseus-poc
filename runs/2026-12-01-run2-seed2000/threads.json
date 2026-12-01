@@ -1,0 +1,109 @@
+{
+  "41cb418c28": {
+    "key": "41cb418c28",
+    "status": "closed",
+    "fingerprint": {
+      "key": "41cb418c28",
+      "step": "build_prompt",
+      "piece": "tools",
+      "piece_index": 2,
+      "pieces": 3,
+      "relation": "same_len",
+      "legacy_len": 249,
+      "port_len": 249,
+      "first_diff_byte": 90,
+      "text": null
+    },
+    "stratum": [
+      "tools"
+    ],
+    "opened_pass": 1,
+    "last_seen_pass": 1,
+    "hits": 13,
+    "attempts": 0,
+    "reopened": 0,
+    "clean_passes": 1,
+    "commit": "02fe085",
+    "fixed_build": "dd3a3ae690"
+  },
+  "7f61c7577c": {
+    "key": "7f61c7577c",
+    "status": "closed",
+    "fingerprint": {
+      "key": "7f61c7577c",
+      "step": "validate",
+      "piece": "verdict",
+      "piece_index": 1,
+      "pieces": 1,
+      "relation": "same_len",
+      "legacy_len": 122,
+      "port_len": 122,
+      "first_diff_byte": 2,
+      "text": null
+    },
+    "stratum": [
+      "invalid"
+    ],
+    "opened_pass": 1,
+    "last_seen_pass": 1,
+    "hits": 7,
+    "attempts": 0,
+    "reopened": 0,
+    "clean_passes": 0
+  },
+  "150f38f960": {
+    "key": "150f38f960",
+    "status": "closed",
+    "fingerprint": {
+      "key": "150f38f960",
+      "step": "resolve_settings",
+      "piece": "settings",
+      "piece_index": 1,
+      "pieces": 1,
+      "relation": "port_longer",
+      "legacy_len": 113,
+      "port_len": 115,
+      "first_diff_byte": 60,
+      "text": null
+    },
+    "stratum": [
+      "thinking",
+      "temperature"
+    ],
+    "opened_pass": 1,
+    "last_seen_pass": 3,
+    "hits": 9,
+    "attempts": 0,
+    "reopened": 0,
+    "clean_passes": 1,
+    "commit": "af1f340",
+    "fixed_build": "f8338eee6d"
+  },
+  "44f92214f8": {
+    "key": "44f92214f8",
+    "status": "closed",
+    "fingerprint": {
+      "key": "44f92214f8",
+      "step": "process_output",
+      "piece": "content[tool_use]",
+      "piece_index": 2,
+      "pieces": 2,
+      "relation": "port_shorter",
+      "legacy_len": 130,
+      "port_len": 126,
+      "first_diff_byte": 103,
+      "text": null
+    },
+    "stratum": [
+      "tools"
+    ],
+    "opened_pass": 2,
+    "last_seen_pass": 2,
+    "hits": 11,
+    "attempts": 0,
+    "reopened": 0,
+    "clean_passes": 1,
+    "commit": "130a5fd",
+    "fixed_build": "1e50c2e93f"
+  }
+}

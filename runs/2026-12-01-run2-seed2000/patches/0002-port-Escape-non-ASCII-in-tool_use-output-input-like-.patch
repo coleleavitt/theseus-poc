@@ -1,0 +1,168 @@
+From 130a5fd8848964d5b449bafb391757df6ad7263a Mon Sep 17 00:00:00 2001
+From: Cole Leavitt <cole@unwrap.rs>
+Date: Tue, 1 Dec 2026 03:44:43 -0500
+Subject: [PATCH 2/3] port: Escape non-ASCII in tool_use output input like
+ asciiJson
+
+Added wire::to_ascii_string (JS-ordered JSON, then each char >= U+007F escaped as lowercase \uXXXX per UTF-16 unit, surrogate pairs for astral) and used it for tool_use input in process_output. Swept: asciiJson is used only there; text/thinking/id/name stay unescaped as in legacy. Added a unit test pinning the legacy bytes.
+
+Root cause: Legacy writes tool_use block input via asciiJson, escaping every UTF-16 code unit U+007F..U+FFFF as lowercase \uXXXX, while the port wrote raw UTF-8, so any tool input containing non-ASCII or DEL came out shorter in the port.
+Fingerprint: 44f92214f8 (process_output / content[tool_use] / port_shorter)
+Regression fixture: port/tests/fixtures/44f92214f8.json
+Reviewed-by: engineer
+---
+ AGENTS.md                           |  1 +
+ port/src/output.rs                  |  2 +-
+ port/src/wire.rs                    | 20 ++++++++++
+ port/tests/fixtures/44f92214f8.json | 58 +++++++++++++++++++++++++++++
+ port/tests/pipeline.rs              | 16 ++++++++
+ 5 files changed, 96 insertions(+), 1 deletion(-)
+ create mode 100644 port/tests/fixtures/44f92214f8.json
+
+diff --git a/AGENTS.md b/AGENTS.md
+index 4c0b2be..6bc8493 100644
+--- a/AGENTS.md
++++ b/AGENTS.md
+@@ -17,3 +17,4 @@ every merged fix is recorded under "Fixes so far".
+ 
+ ## Fixes so far
+ - `41cb418c28` (build_prompt / tools): serde_json without preserve_order stores objects in a BTreeMap, so the port wrote every object's keys sorted alphabetically (e.g. tool input_schema "properties" before "type"), while JSON.stringify keeps insertion order, with integer-like keys first in ascending numeric order.
++- `44f92214f8` (process_output / content[tool_use]): Legacy writes tool_use block input via asciiJson, escaping every UTF-16 code unit U+007F..U+FFFF as lowercase \uXXXX, while the port wrote raw UTF-8, so any tool input containing non-ASCII or DEL came out shorter in the port.
+diff --git a/port/src/output.rs b/port/src/output.rs
+index 50fdca1..543511c 100644
+--- a/port/src/output.rs
++++ b/port/src/output.rs
+@@ -38,7 +38,7 @@ fn block_piece(block: &Value) -> Piece {
+             r#"{{"type":"tool_use","id":{},"name":{},"input":{}}}"#,
+             wire::to_string(&block["id"]),
+             wire::to_string(&block["name"]),
+-            wire::to_string(&block["input"]),
++            wire::to_ascii_string(&block["input"]),
+         ),
+         _ => wire::to_string(block),
+     };
+diff --git a/port/src/wire.rs b/port/src/wire.rs
+index 171c5ca..f50eb8a 100644
+--- a/port/src/wire.rs
++++ b/port/src/wire.rs
+@@ -17,6 +17,26 @@ pub fn to_string<T: Serialize + ?Sized>(value: &T) -> String {
+     String::from_utf8(out).expect("serde_json writes UTF-8")
+ }
+ 
++/// `to_string`, then every character outside printable ASCII (0x20-0x7E)
++/// that is not already escaped becomes a lowercase `\uXXXX` escape (astral
++/// characters as a UTF-16 surrogate pair), like the legacy `asciiJson`,
++/// which replaces code units U+007F..U+FFFF in `JSON.stringify` output.
++pub fn to_ascii_string<T: Serialize + ?Sized>(value: &T) -> String {
++    let json = to_string(value);
++    let mut out = String::with_capacity(json.len());
++    for c in json.chars() {
++        if (c as u32) < 0x7f {
++            out.push(c);
++        } else {
++            let mut units = [0u16; 2];
++            for unit in c.encode_utf16(&mut units) {
++                out.push_str(&format!("\\u{:04x}", unit));
++            }
++        }
++    }
++    out
++}
++
+ /// A key JavaScript treats as an array index: the canonical decimal form of
+ /// an integer in 0..2^32-1.
+ fn array_index(key: &str) -> Option<u32> {
+diff --git a/port/tests/fixtures/44f92214f8.json b/port/tests/fixtures/44f92214f8.json
+new file mode 100644
+index 0000000..d71740b
+--- /dev/null
++++ b/port/tests/fixtures/44f92214f8.json
+@@ -0,0 +1,58 @@
++{
++  "key": "44f92214f8",
++  "fingerprint": {
++    "key": "44f92214f8",
++    "step": "process_output",
++    "piece": "content[tool_use]",
++    "piece_index": 2,
++    "pieces": 2,
++    "relation": "port_shorter",
++    "legacy_len": 130,
++    "port_len": 126,
++    "first_diff_byte": 103,
++    "text": null
++  },
++  "root_cause": "Legacy writes tool_use block input via asciiJson, escaping every UTF-16 code unit U+007F..U+FFFF as lowercase \\uXXXX, while the port wrote raw UTF-8, so any tool input containing non-ASCII or DEL came out shorter in the port.",
++  "request": {
++    "model": "m",
++    "max_tokens": 5,
++    "messages": [
++      {
++        "role": "user",
++        "content": "hi"
++      }
++    ],
++    "tools": [
++      {
++        "name": "t",
++        "input_schema": {
++          "type": "object"
++        }
++      }
++    ]
++  },
++  "reply": {
++    "id": "msg_1",
++    "model": "m",
++    "stop_reason": "tool_use",
++    "content": [
++      {
++        "type": "text",
++        "text": "ok"
++      },
++      {
++        "type": "tool_use",
++        "id": "toolu_1",
++        "name": "lookup",
++        "input": {
++          "city": "Montréal",
++          "x": "😀"
++        }
++      }
++    ],
++    "usage": {
++      "input_tokens": 1,
++      "output_tokens": 2
++    }
++  }
++}
+diff --git a/port/tests/pipeline.rs b/port/tests/pipeline.rs
+index 3406fd4..d7049d9 100644
+--- a/port/tests/pipeline.rs
++++ b/port/tests/pipeline.rs
+@@ -115,6 +115,22 @@ fn tool_use_output_keeps_id_and_name() {
+     assert!(block.starts_with(r#"{"type":"tool_use","id":"toolu_1","name":"t","input":"#));
+ }
+ 
++// Legacy asciiJson: tool_use input escapes U+007F and above as lowercase
++// \uXXXX (astral as surrogate pairs), keys included; id/name are not escaped.
++#[test]
++fn tool_use_input_is_ascii_escaped() {
++    let steps = post(
++        "{\"id\":\"msg_1\",\"model\":\"m\",\"content\":[{\"type\":\"text\",\"text\":\"caf\u{e9}\"},{\"type\":\"tool_use\",\"id\":\"t\",\"name\":\"n\u{e9}\",\"input\":{\"k\u{e9}\":\"Montr\u{e9}al\",\"x\":\"\u{7f}\u{1f600}\u{4e2d}\\n\"}}],\"usage\":{\"input_tokens\":1,\"output_tokens\":2}}"
++            .as_bytes(),
++    )
++    .unwrap();
++    assert_eq!(
++        piece(&steps, "process_output", "content[tool_use]"),
++        "{\"type\":\"tool_use\",\"id\":\"t\",\"name\":\"n\u{e9}\",\"input\":{\"k\\u00e9\":\"Montr\\u00e9al\",\"x\":\"\\u007f\\ud83d\\ude00\\u4e2d\\n\"}}"
++    );
++    assert_eq!(piece(&steps, "process_output", "content[text]"), "{\"type\":\"text\",\"text\":\"caf\u{e9}\"}");
++}
++
+ #[test]
+ fn usage_sums_billable_input() {
+     let steps = post(
+-- 
+2.54.0
+

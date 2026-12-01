@@ -57,6 +57,8 @@ in. The worker is told none of this; it gets one fingerprint at a time.
 
 ## Results
 
+### Run 1: unattended
+
 `runs/2026-12-01-run1-seed1000/` is a complete unattended run (`bun run
 harness --auto-approve`, seed 1000, 40 requests per pass, Haiku 4.5 as the
 traffic model, Opus 5.5 as the worker). The whole run took about two and a
@@ -75,9 +77,10 @@ What the run shows:
 - **The tests lied, as in the article.** The port's own `cargo test` passed
   from the first commit, while live parity was 35%.
 - **Fingerprints were enough.** Each worker got only the text-free
-  fingerprint and its cluster statistics. It reproduced the fingerprint with a
-  synthetic input in one or two `local_check` calls. For example, the first
-  worker's first repro was a request with `max_tokens: 0`.
+  fingerprint and its cluster statistics. In both runs, every worker's first
+  `local_check` call already reproduced the target fingerprint with an input
+  it wrote itself. For example, the first worker's repro was a request with
+  `max_tokens: 0`.
 - **Masking.** The tool-input escaping bug (`44f92214f8`) was invisible until
   the key-order fix landed. It then appeared at once as a third of the traffic.
 - **Two symptoms, one root cause.** Validation errors and tool schemas both
@@ -95,6 +98,39 @@ opened by the coordinator, assigned, the worker's root cause and fix, the
 merge, and the outer loop closing it. `records/` shows what production keeps
 per request (feature flags and a fingerprint, never text), and `agents/` has
 each worker's tool calls.
+
+### Run 2: a different seed, a human reviewer, the memory loop
+
+`runs/2026-12-01-run2-seed2000/` starts again from the seeded port, with seed
+2000, and runs without `--auto-approve`. The engineer's answers were piped
+into the review prompt: reject the first PR, approve the rest. The port
+commits of this run are in `patches/`.
+
+| pass | build | match | clusters | action |
+|---:|---|---:|---:|---|
+| 1 | eed96e5f87 | 42.5% (17/40) | 3 | `41cb418c28` build_prompt / tools: rejected once, fixed after the review (18 turns, 81 s) |
+| 2 | dd3a3ae690 | 62.5% (25/40) | 2 | `44f92214f8` process_output / content[tool_use] fixed (8 turns, 34 s) |
+| 3 | 1e50c2e93f | 95.0% (38/40) | 1 | `150f38f960` resolve_settings / settings fixed (8 turns, 28 s) |
+| 4 | f8338eee6d | 100.0% (40/40) | 0 | converged |
+| 5 | f8338eee6d | 100.0% (40/40) | 0 | shadow-only pass after the harness change below: `7f61c7577c` closed as covered |
+
+- **The review rejection became a rule.** The engineer rejected the first PR
+  with "add a unit test that pins the exact legacy bytes". The harness wrote
+  that comment into `AGENTS.md`. The same worker added three exact-bytes
+  tests and resubmitted. The two later workers were never rejected. They read
+  the rule at startup and pinned their fixes with unit tests anyway. The port
+  went from 9 tests to 15.
+- **One root cause, two threads.** This run's first worker fixed the general
+  cause (`preserve_order`, plus its own JavaScript-order writer). That also
+  removed the validation-error fingerprint, so `7f61c7577c` never needed a
+  worker. The harness used to leave such a thread open. It now closes it as
+  covered, once its stratum's traffic gets past the step clean (pass 5).
+- **Independent check.** The private fuzz set (1,511 cases) has 0
+  differences against this run's port too.
+
+The two runs fixed the same bugs with different code. Run 1 split the
+key-order fix across two PRs; run 2 did it in one. Both match the legacy
+service byte for byte.
 
 ## Run it
 
