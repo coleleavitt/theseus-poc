@@ -60,6 +60,34 @@ fn accepts_a_minimal_request() {
 }
 
 #[test]
+fn thinking_overrides_temperature_to_one() {
+    let steps = pre(
+        br#"{"model":"claude-sonnet-4","max_tokens":4096,"temperature":0.7,"thinking":{"type":"enabled","budget_tokens":2048},"messages":[{"role":"user","content":"hi"}]}"#,
+        &sandbox(),
+    );
+    assert_eq!(
+        piece(&steps, "resolve_settings", "settings"),
+        r#"{"model":"claude-sonnet-4","max_tokens":4096,"temperature":1,"thinking":{"type":"enabled","budget_tokens":2048}}"#
+    );
+    assert_eq!(
+        piece(&steps, "upstream", "body"),
+        r#"{"model":"claude-sonnet-4","max_tokens":4096,"messages":[{"role":"user","content":[{"type":"text","text":"hi"}]}],"temperature":1,"thinking":{"type":"enabled","budget_tokens":2048},"stream":true}"#
+    );
+}
+
+#[test]
+fn disabled_thinking_keeps_temperature_bytes() {
+    let steps = pre(
+        br#"{"model":"claude-sonnet-4","max_tokens":4096,"temperature":0.7,"thinking":{"type":"disabled"},"messages":[{"role":"user","content":"hi"}]}"#,
+        &sandbox(),
+    );
+    assert_eq!(
+        piece(&steps, "resolve_settings", "settings"),
+        r#"{"model":"claude-sonnet-4","max_tokens":4096,"temperature":0.7,"thinking":{"type":"disabled"}}"#
+    );
+}
+
+#[test]
 fn rejects_missing_max_tokens() {
     let steps = pre(
         br#"{"model":"m","messages":[{"role":"user","content":"hi"}]}"#,
