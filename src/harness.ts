@@ -64,6 +64,16 @@ function pct(x: number): string {
   return `${(x * 100).toFixed(1)}%`;
 }
 
+/** Requests of the thread's stratum that got past the thread's step. */
+function reachedPast(thread: Thread, records: ShadowRecord[]): number {
+  const step = STEP_ORDER[thread.fingerprint.step] ?? 0;
+  return records.filter(
+    (r) =>
+      matches(r.features, thread.stratum) &&
+      (r.outcome === "match" || (r.outcome === "diff" && (STEP_ORDER[r.fingerprint!.step] ?? 0) > step)),
+  ).length;
+}
+
 /** Did requests in the thread's stratum get past the thread's step without its fingerprint? */
 function verify(thread: Thread, records: ShadowRecord[], opts: Options, pass: number): void {
   const hits = records.filter((r) => r.fingerprint?.key === thread.key);
@@ -74,12 +84,7 @@ function verify(thread: Thread, records: ShadowRecord[], opts: Options, pass: nu
     threadLog(thread.key, "outer loop", `pass ${pass}: the fingerprint is still on live traffic after the fix (${hits.length} requests on build ${hits[0]!.build}). Reopened.`);
     return;
   }
-  const step = STEP_ORDER[thread.fingerprint.step] ?? 0;
-  const reached = records.filter(
-    (r) =>
-      matches(r.features, thread.stratum) &&
-      (r.outcome === "match" || (r.outcome === "diff" && (STEP_ORDER[r.fingerprint!.step] ?? 0) > step)),
-  ).length;
+  const reached = reachedPast(thread, records);
   if (reached < opts.minStratum) {
     threadLog(thread.key, "outer loop", `pass ${pass}: only ${reached} requests of stratum [${thread.stratum.join(", ")}] got past ${thread.fingerprint.step}; waiting for more traffic.`);
     return;
@@ -90,6 +95,24 @@ function verify(thread: Thread, records: ShadowRecord[], opts: Options, pass: nu
     thread.status = "closed";
     threadLog(thread.key, "outer loop", `closed after ${thread.clean_passes} clean pass(es).`);
   }
+}
+
+/**
+ * An open thread whose fingerprint is gone although its stratum got past the
+ * step: another thread's fix covered the same root cause.
+ */
+function closeCovered(threads: Record<string, Thread>, found: Cluster[], records: ShadowRecord[], opts: Options, pass: number): string[] {
+  const closed: string[] = [];
+  for (const t of Object.values(threads)) {
+    if (t.status !== "open" || found.some((c) => c.key === t.key)) continue;
+    const reached = reachedPast(t, records);
+    if (reached < opts.minStratum) continue;
+    const fixes = Object.values(threads).filter((o) => o.commit && o.status !== "open").map((o) => `${o.commit} (${o.key})`);
+    t.status = "closed";
+    closed.push(t.key);
+    threadLog(t.key, "coordinator", `pass ${pass}: fingerprint gone without a fix of its own; ${reached} requests of stratum [${t.stratum.join(", ")}] got past ${t.fingerprint.step} clean. Covered by another thread's fix: ${fixes.join(", ")}. Closed.`);
+  }
+  return closed;
 }
 
 function triage(found: Cluster[], threads: Record<string, Thread>, pass: number): void {
@@ -205,6 +228,7 @@ export async function main(argv: string[], workers: boolean): Promise<void> {
     const build = await buildPort();
     if (!build.ok) throw new Error(`the port does not build:\n${build.output}`);
     const watching = Object.values(threads).filter((t) => t.status === "merged");
+    const open = Object.values(threads).filter((t) => t.status === "open");
     const started = Date.now();
     const records = await shadowPass({
       pass,
@@ -212,7 +236,7 @@ export async function main(argv: string[], workers: boolean): Promise<void> {
       seed: opts.seed + pass,
       binary: build.binary,
       build: build.id,
-      boost: watching.map((t) => t.stratum),
+      boost: [...watching, ...open].map((t) => t.stratum),
     });
     const summary = summarize(records);
     const found = clusters(records);
@@ -221,9 +245,11 @@ export async function main(argv: string[], workers: boolean): Promise<void> {
     );
     for (const t of watching) verify(t, records, opts, pass);
     triage(found, threads, pass);
+    const covered = closeCovered(threads, found, records, opts, pass);
     console.log(formatClusters(found, (key) => threads[key]!.status));
     const closed = watching.filter((t) => t.status === "closed").map((t) => t.key);
     if (closed.length) console.log(`  closed (fingerprint gone from its stratum): ${closed.join(", ")}`);
+    if (covered.length) console.log(`  closed (covered by another thread's fix): ${covered.join(", ")}`);
     let action = "none";
     const stillWatching = Object.values(threads).some((t) => t.status === "merged");
     if (opts.workers) {
@@ -231,8 +257,8 @@ export async function main(argv: string[], workers: boolean): Promise<void> {
       if (target) action = await dispatch(threads[target.key]!, target, build, opts, pass);
     }
     saveThreads(threads);
-    appendFileSync(HISTORY, JSON.stringify({ pass, build: build.id, ...summary, clusters: found.map((c) => [c.key, c.count]), closed, action }) + "\n");
-    if (found.length === 0 && !stillWatching) {
+    appendFileSync(HISTORY, JSON.stringify({ pass, build: build.id, ...summary, clusters: found.map((c) => [c.key, c.count]), closed: [...closed, ...covered], action }) + "\n");
+    if (found.length === 0 && !stillWatching && !Object.values(threads).some((t) => t.status === "open")) {
       console.log(`\nconverged: no divergences on build ${build.id} and every fix verified on live traffic.`);
       break;
     }
