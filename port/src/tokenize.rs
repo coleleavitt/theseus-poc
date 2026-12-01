@@ -56,17 +56,20 @@ fn run_of(c: char) -> Option<Run> {
 }
 
 /// Runs of letters, of numbers and of other non-space characters; one token
-/// per started four characters of each run.
+/// per started four UTF-16 code units of each run.
 fn tokens(text: &str) -> u64 {
     let mut total = 0;
     let mut current: Option<(Run, usize)> = None;
     for c in surrogates::decode(text).chars() {
         let run = run_of(c);
+        // JavaScript string lengths count UTF-16 code units, so a character
+        // outside the Basic Multilingual Plane counts twice.
+        let width = c.len_utf16();
         match &mut current {
-            Some((kind, units)) if Some(*kind) == run => *units += 1,
+            Some((kind, units)) if Some(*kind) == run => *units += width,
             _ => {
                 total += current.map_or(0, |(_, units)| units.div_ceil(4) as u64);
-                current = run.map(|kind| (kind, 1));
+                current = run.map(|kind| (kind, width));
             }
         }
     }

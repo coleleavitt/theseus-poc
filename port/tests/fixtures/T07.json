@@ -1,0 +1,16 @@
+[
+  {
+    "thread": "T07",
+    "root_cause": "Prompts holding characters outside the BMP (emoji, math letters/digits): legacy estimateTokens uses run[0].length, which counts UTF-16 code units (2 per astral char), while the port counted one per char, giving lower estimates at the same length.",
+    "request": {
+      "model": "claude-sonnet-4-5",
+      "max_tokens": 100,
+      "messages": [
+        {
+          "role": "user",
+          "content": "😀😀😀😀😀😀😀😀 𝐀𝐁𝐂𝐃𝐄 𝟏𝟐𝟑𝟒𝟓"
+        }
+      ]
+    }
+  }
+]

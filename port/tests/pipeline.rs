@@ -562,3 +562,17 @@ fn events_split_across_chunks_are_reassembled() {
     );
 }
 
+#[test]
+fn token_runs_count_utf16_code_units() {
+    // Emoji (other), mathematical bold letters and digits all lie outside the
+    // BMP, so each is two UTF-16 code units in the legacy's run lengths.
+    let steps = pre(
+        r#"{"model": "claude-sonnet-4-5", "max_tokens": 100, "messages": [{"role": "user", "content": "\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00 \ud835\udc00\ud835\udc01\ud835\udc02\ud835\udc03\ud835\udc04 \ud835\udfcf\ud835\udfd0\ud835\udfd1\ud835\udfd2\ud835\udfd3"}]}"#.as_bytes(),
+        &sandbox(),
+    );
+    assert_eq!(
+        piece(&steps, "tokenize", "estimate"),
+        r#"{"system":1,"tools":1,"messages":27,"total":29}"#
+    );
+}
+
