@@ -49,6 +49,15 @@ enum Run {
 }
 
 fn run_of(c: char) -> Option<Run> {
+    // ASCII, most of any prompt, without the Unicode table lookup.
+    if c.is_ascii() {
+        return match c {
+            'a'..='z' | 'A'..='Z' => Some(Run::Letters),
+            '0'..='9' => Some(Run::Numbers),
+            '\t'..='\r' | ' ' => None,
+            _ => Some(Run::Other),
+        };
+    }
     match c.general_category_group() {
         GeneralCategoryGroup::Letter => Some(Run::Letters),
         GeneralCategoryGroup::Number => Some(Run::Numbers),
